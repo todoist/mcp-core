@@ -14,6 +14,10 @@
             "types": "./dist/host/index.d.ts",
             "import": "./dist/host/index.js"
         },
+        "./skills": {
+            "types": "./dist/skills/index.d.ts",
+            "import": "./dist/skills/index.js"
+        },
         "./testing": {
             "types": "./dist/testing/index.d.ts",
             "import": "./dist/testing/index.js"

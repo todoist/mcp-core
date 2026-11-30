@@ -47,7 +47,8 @@ oxlint + oxfmt · semantic-release.
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `.` (root)                  | The tool types, `createToolRegistrar`, `getToolOutput`, `removeNullFields`, schema cache, annotations                                                                                                                                                                     | `@modelcontextprotocol/server`, `zod`                                           |
 | `@todoist/mcp-core/host`    | `validateBearerToken`, `TokenValidationError`, the host contract types (`TokenValidationResult`, `ValidateToken`, `McpServerOptions`), and the host's helpers (`isTransientValidationError`, `getValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache`) | none                                                                            |
-| `@todoist/mcp-core/testing` | `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint` and the helpers they use                                                                                                                          | the above; also imports `@modelcontextprotocol/client` and `vitest`, undeclared |
+| `@todoist/mcp-core/skills`  | `createSkillsRegistrar`, `McpSkill`: serve skills over the `io.modelcontextprotocol/skills` extension                                                                                                                                                                     | `@modelcontextprotocol/server` 2.4 or later                                     |
+| `@todoist/mcp-core/testing` | `describeServedSkills`, `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint` and the helpers they use                                                                                                  | the above; also imports `@modelcontextprotocol/client` and `vitest`, undeclared |
 
 ## `src/` tree
 
@@ -73,8 +74,13 @@ src/
 │  ├─ rate-limit.ts       # getValidationRateLimit, ValidationRateLimit
 │  ├─ challenge.ts        # buildBearerChallenge
 │  └─ verdict-cache.ts    # createTokenVerdictCache
+├─ skills/                # ./skills subpath: serving skills
+│  ├─ index.ts            # ./skills barrel
+│  └─ skills.ts           # createSkillsRegistrar, McpSkill
 └─ testing/               # ./testing subpath: suites the servers run over their own tools
    ├─ index.ts            # ./testing barrel
+   ├─ served-skills.ts    # describeServedSkills
+   ├─ in-memory-client.ts # withClient: an in-memory client connected to a server, then closed
    ├─ nullable-output.ts  # findNullablePaths, describeOutputSchemaNullability
    ├─ advertised-schemas.ts # listAdvertisedTools, describeAdvertisedToolSchemas, readAdvertisedSurface
    ├─ tool-annotations.ts # describeToolAnnotations

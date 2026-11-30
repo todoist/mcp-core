@@ -1,8 +1,8 @@
-import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import type { McpServer, Tool } from '@modelcontextprotocol/server'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ToolSchemaSource } from '../tool.js'
+import { withClient } from './in-memory-client.js'
 
 const JSON_SCHEMA_2020_12 = 'https://json-schema.org/draft/2020-12/schema'
 
@@ -13,18 +13,10 @@ const JSON_SCHEMA_2020_12 = 'https://json-schema.org/draft/2020-12/schema'
 export async function readAdvertisedSurface(
     server: McpServer,
 ): Promise<{ tools: Tool[]; instructions: string | undefined }> {
-    const client = new Client({ name: 'mcp-core-testing', version: '1.0.0' })
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
-
-    try {
+    return withClient(server, async (client) => {
         const { tools } = await client.listTools()
         return { tools, instructions: client.getInstructions() }
-    } finally {
-        await client.close()
-        await server.close()
-    }
+    })
 }
 
 /** The tools a server advertises on `tools/list`, read through an in-memory client. */

@@ -4,6 +4,7 @@ export {
     type AdvertisedSchemasConfig,
 } from './advertised-schemas.js'
 export { describeOutputSchemaNullability, findNullablePaths } from './nullable-output.js'
+export { describeServedSkills, type ServedSkillsConfig } from './served-skills.js'
 export {
     describeTokenFootprint,
     measureTokenFootprint,
