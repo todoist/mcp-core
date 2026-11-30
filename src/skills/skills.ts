@@ -18,7 +18,9 @@ export type McpSkill = {
     /**
      * The skill's files, keyed by their path inside the skill's folder. `SKILL.md` starts with
      * YAML frontmatter carrying `name` and `description`: the description is all a model sees
-     * until it loads the skill, so it says what the skill does and when to reach for it.
+     * until it loads the skill, so it says what the skill does and when to reach for it. Bold is
+     * reserved for tool names (`**find-tasks**`), which `describeServedSkills` checks against the
+     * tools the server advertises.
      */
     files: { 'SKILL.md': string } & Record<string, string>
 }
@@ -47,6 +49,16 @@ export function createSkillsRegistrar(
     skills: readonly McpSkill[],
     { cacheHint }: SkillsRegistrarOptions = {},
 ): (server: McpServer) => void {
+    const repeated = skills
+        .map((skill) => skill.name)
+        .filter((name, index, names) => names.indexOf(name) !== index)
+    if (repeated.length > 0) {
+        // Two skills at one URI would list twice and serve one's files under the other's name.
+        throw new Error(
+            `Skill names must be unique; repeated: ${[...new Set(repeated)].join(', ')}`,
+        )
+    }
+
     const files = new Map<string, string>(
         skills.flatMap((skill) =>
             Object.entries(skill.files).map(

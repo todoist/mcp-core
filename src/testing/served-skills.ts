@@ -1,9 +1,9 @@
-import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { describe, expect, it } from 'vitest'
 import type { McpSkill } from '../skills/skills.js'
 import { readAdvertisedSurface } from './advertised-schemas.js'
+import { withClient } from './in-memory-client.js'
 
 export type ServedSkillsConfig = {
     /** Builds a fresh server with the skills registered. Called once per test. */
@@ -12,22 +12,17 @@ export type ServedSkillsConfig = {
     skills: readonly McpSkill[]
 }
 
-/** A tool named in a skill, by the convention that skills name tools in bold: **find-tasks**. */
-const BOLD_NAME = /\*\*([a-z][a-z-]*)\*\*/g
+/**
+ * A tool named in a skill, by the convention that skills reserve bold for tool names:
+ * **find-tasks**. Ordinary emphasis in bold reads as a tool name that does not exist.
+ */
+const BOLD_NAME = /\*\*([a-z0-9][a-z0-9_-]*)\*\*/g
 
-async function withSkillsClient<T>(
+function withSkillsClient<T>(
     server: McpServer,
     run: (skills: SkillsClient) => Promise<T>,
 ): Promise<T> {
-    const client = new Client({ name: 'mcp-core-testing', version: '1.0.0' })
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
-    try {
-        return await run(new SkillsClient(client))
-    } finally {
-        await client.close()
-        await server.close()
-    }
+    return withClient(server, (client) => run(new SkillsClient(client)))
 }
 
 /**
@@ -36,7 +31,7 @@ async function withSkillsClient<T>(
  * - every skill is listed, and no other;
  * - every listed file reads back matching its listing, which a client checks before using it;
  * - every tool a skill names in bold is one the server advertises, so a renamed or removed tool
- *   cannot leave a skill pointing at nothing;
+ *   cannot leave a skill pointing at nothing (skills reserve bold for tool names);
  * - the instructions never route to a skill, since only clients that support skills can load one,
  *   while every client reads the instructions.
  */
@@ -57,8 +52,11 @@ export function describeServedSkills({ createServer, skills }: ServedSkillsConfi
                 const { skills: entries } = await client.list()
                 const read: { uri: string; verified: boolean }[] = []
                 for (const entry of entries) {
-                    const resources = entry.resources === 'dynamic' ? [] : entry.resources
-                    for (const resource of resources) {
+                    // createSkillsRegistrar lists every file; a dynamic listing cannot be checked.
+                    if (entry.resources === 'dynamic') {
+                        throw new Error(`${entry.frontmatter.name} lists its files dynamically`)
+                    }
+                    for (const resource of entry.resources) {
                         const file = await client.read(entry, resource.uri)
                         read.push({ uri: file.uri, verified: file.verified })
                     }

@@ -80,6 +80,7 @@ src/
 └─ testing/               # ./testing subpath: suites the servers run over their own tools
    ├─ index.ts            # ./testing barrel
    ├─ served-skills.ts    # describeServedSkills
+   ├─ in-memory-client.ts # withClient: an in-memory client connected to a server, then closed
    ├─ nullable-output.ts  # findNullablePaths, describeOutputSchemaNullability
    ├─ advertised-schemas.ts # listAdvertisedTools, describeAdvertisedToolSchemas, readAdvertisedSurface
    ├─ tool-annotations.ts # describeToolAnnotations

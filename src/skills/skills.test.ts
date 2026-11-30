@@ -72,4 +72,24 @@ describe('createSkillsRegistrar', () => {
             expect(entries.map((entry) => entry.frontmatter.name)).toEqual(['plan-my-day'])
         }
     })
+
+    it('serves the skills with a cache hint too', async () => {
+        const skills = await connect(
+            createSkillsRegistrar([planMyDay], {
+                cacheHint: { ttlMs: 3_600_000, cacheScope: 'private' },
+            }),
+        )
+
+        const { skills: entries } = await skills.list()
+        const [entry] = entries
+        if (!entry) throw new Error('No skill listed')
+
+        expect(await skills.read(entry)).toMatchObject({ verified: true })
+    })
+
+    it('refuses two skills with one name', () => {
+        expect(() => createSkillsRegistrar([planMyDay, { ...planMyDay }])).toThrow(
+            'Skill names must be unique; repeated: plan-my-day',
+        )
+    })
 })

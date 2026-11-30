@@ -19,9 +19,9 @@ The MCP SDK and Zod are peer dependencies, so the server and the core share one 
 | `@modelcontextprotocol/server` | `^2.2.0` |
 | `zod`                          | `^4.3.0` |
 
-`./skills` needs `@modelcontextprotocol/server` 2.4 or later, the first with the skills extension. The root entry and `./host` work with 2.2.
+`./skills` and `./testing` need `@modelcontextprotocol/server` 2.4 or later, the first with the skills extension. The root entry and `./host` work with 2.2.
 
-`./testing` also imports `vitest` (4.1 or later) and `@modelcontextprotocol/client` (2.2 or later), from the server's own devDependencies. They are deliberately not peers: npm installs a peer of a production dependency in production, so declaring them would put vitest in every server's `npm ci --omit=dev`.
+`./testing` also imports `vitest` (4.1 or later) and `@modelcontextprotocol/client` (2.4 or later), from the server's own devDependencies. They are deliberately not peers: npm installs a peer of a production dependency in production, so declaring them would put vitest in every server's `npm ci --omit=dev`.
 
 ## What's in it
 
@@ -151,6 +151,7 @@ if (given === undefined && (await api.audience(channelId)) >= 10) {
 A skill is a workflow a client loads into the model's context only when a task calls for it, served over the `io.modelcontextprotocol/skills` extension. Guidance too long for the `instructions` block, which every request carries, can be spelled out there in full. Only some clients load skills, so routing and safety rules stay in the instructions and tool descriptions.
 
 ```ts
+import { McpServer } from '@modelcontextprotocol/server'
 import { createSkillsRegistrar, type McpSkill } from '@todoist/mcp-core/skills'
 
 const planMyDay: McpSkill = {
@@ -178,7 +179,7 @@ export function getMcpServer(): McpServer {
 }
 ```
 
-`SKILL.md` starts with YAML frontmatter whose `name` equals the skill's `name` and whose `description` says what it does and when to reach for it: that is all a model sees until it loads the skill. Other files are served next to it under `skill://<name>/`. Name each tool in bold (`**find-tasks**`), which `describeServedSkills` checks against the tools the server advertises.
+`SKILL.md` starts with YAML frontmatter whose `name` equals the skill's `name` and whose `description` says what it does and when to reach for it: that is all a model sees until it loads the skill. Other files are served next to it under `skill://<name>/`. Skill names must be unique, or `createSkillsRegistrar` throws. Reserve bold for tool names (`**find-tasks**`): `describeServedSkills` checks each bold word against the tools the server advertises, so ordinary emphasis in bold fails it.
 
 ### The wire shape of a result
 
