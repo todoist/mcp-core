@@ -7,8 +7,16 @@ import {
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { createToolRegistrar } from './register-tool.js'
+import { type ConfirmationMessage, subscribeToConfirmations } from './host/confirmations.js'
+import {
+    type ConfirmationEvent,
+    createToolRegistrar,
+    type ToolRegistrarOptions,
+} from './register-tool.js'
 import type { Confirmation, McpTool } from './tool.js'
+
+/** The note is gone: asking about it would be pointless, since the delete would fail too. */
+class NoteGoneError extends Error {}
 
 type Notes = {
     remove: (id: string) => Promise<void>
@@ -27,7 +35,12 @@ const deleteNote = {
     async execute({ id }, notes, request?) {
         const confirmation: Confirmation = (await request?.confirm({
             key: 'delete',
-            message: async () => `Delete "${await notes.getTitle(id)}"? It cannot be restored.`,
+            message: async ({ lookUp }) => {
+                const title = await lookUp('note', () => notes.getTitle(id), {
+                    fatal: (error) => error instanceof NoteGoneError,
+                })
+                return `Delete ${title ? `"${title}"` : `note ${id}`}? It cannot be restored.`
+            },
         })) ?? { status: 'unavailable' }
         if (confirmation.status === 'asking') return confirmation.result
         if (confirmation.status === 'declined') {
@@ -80,10 +93,19 @@ let audienceSize = 11
 /** Runs as the client is asked a question, before it answers. */
 let onAsked: (() => void) | undefined
 const clients: Client[] = []
+const confirmationEvents: ConfirmationEvent<Notes>[] = []
+const recordEvent: ToolRegistrarOptions<Notes>['onConfirmation'] = (event) => {
+    confirmationEvents.push(event)
+}
+/** The registrar's hook; `undefined` leaves the default logger in place. */
+let onConfirmation: ToolRegistrarOptions<Notes>['onConfirmation'] = recordEvent
 
 afterEach(async () => {
     remove.mockClear()
-    getTitle.mockClear()
+    getTitle.mockReset()
+    getTitle.mockImplementation(async () => 'Groceries')
+    confirmationEvents.length = 0
+    onConfirmation = recordEvent
     post.mockClear()
     audienceSize = 11
     onAsked = undefined
@@ -96,6 +118,7 @@ function buildServer(): McpServer {
         titlePrefix: 'Notes',
         createContext: () => ({ remove, getTitle, post, audience: () => audienceSize }),
         formatError: (error) => `Failed: ${error instanceof Error ? error.message : 'unknown'}`,
+        ...(onConfirmation ? { onConfirmation } : {}),
     })
     register(server, deleteNote)
     register(server, postNote)
@@ -311,5 +334,227 @@ describe('a tool called directly', () => {
         expect(result.textContent).toBe('Deleted note n1 without asking.')
         expect(remove).toHaveBeenCalledWith('n1')
         expect(getTitle).not.toHaveBeenCalled()
+    })
+})
+
+/** What the registrar reported, without the tool and arguments every event carries. */
+function reported() {
+    return confirmationEvents.map(({ tool, args: _args, ...report }) => ({
+        tool: tool.name,
+        ...report,
+    }))
+}
+
+describe.each([
+    ['2025-11-25', connectLegacy],
+    [
+        '2026-07-28',
+        (answer?: ElicitAnswer, options: ConnectOptions = {}) =>
+            connectOverHttp(answer, { ...options, modern: true }),
+    ],
+])('confirmation reports on %s', (_revision, connect) => {
+    it.each([
+        ['confirmed', { action: 'accept', content: { confirm: true } }],
+        ['declined', { action: 'decline' }],
+        ['declined', { action: 'accept', content: { confirm: false } }],
+    ] as const)('reports a question the user answered as %s, once', async (outcome, answer) => {
+        const { client } = await connect(answer)
+
+        await deleteN1(client)
+
+        expect(reported()).toEqual([
+            { tool: 'delete-note', kind: 'settled', key: 'delete', outcome },
+        ])
+        expect(confirmationEvents.map((event) => event.args)).toEqual([{ id: 'n1' }])
+    })
+
+    it('reports a question the client cannot ask as unavailable', async () => {
+        const { client } = await connect()
+
+        await deleteN1(client)
+
+        expect(reported()).toEqual([
+            { tool: 'delete-note', kind: 'settled', key: 'delete', outcome: 'unavailable' },
+        ])
+    })
+
+    it('reports an answer the tool read without asking again', async () => {
+        const { client } = await connect({ action: 'decline' })
+        onAsked = () => {
+            audienceSize = 9
+        }
+
+        await client.callTool({ name: 'post-note', arguments: {} })
+
+        expect(reported()).toEqual([
+            { tool: 'post-note', kind: 'settled', key: 'notify', outcome: 'declined' },
+        ])
+    })
+
+    it('reports nothing for a question the tool never asked', async () => {
+        const { client } = await connect({ action: 'decline' })
+        audienceSize = 9
+
+        await client.callTool({ name: 'post-note', arguments: {} })
+
+        expect(reported()).toEqual([])
+    })
+
+    // The name only makes the question clearer, so a failed lookup must not stop the delete.
+    it('asks without the name when the lookup for it fails, and reports the failure', async () => {
+        getTitle.mockRejectedValue(new Error('Notes are down'))
+        const { client, questions } = await connect({
+            action: 'accept',
+            content: { confirm: true },
+        })
+
+        const result = await deleteN1(client)
+
+        expect(questions).toEqual([
+            expect.objectContaining({ message: 'Delete note n1? It cannot be restored.' }),
+        ])
+        expect(result.text).toBe('Deleted note n1 with confirmation.')
+        expect(reported()).toEqual([
+            {
+                tool: 'delete-note',
+                kind: 'lookup-failed',
+                key: 'delete',
+                subject: 'note',
+                error: new Error('Notes are down'),
+            },
+            { tool: 'delete-note', kind: 'settled', key: 'delete', outcome: 'confirmed' },
+        ])
+    })
+
+    it('fails the call, asking nothing, when the lookup fails in a way the tool marks fatal', async () => {
+        getTitle.mockRejectedValue(new NoteGoneError('Note n1 is gone'))
+        const { client, questions } = await connect({
+            action: 'accept',
+            content: { confirm: true },
+        })
+
+        const result = await deleteN1(client)
+
+        expect(questions).toEqual([])
+        expect(result.text).toBe('Failed: Note n1 is gone')
+        expect(remove).not.toHaveBeenCalled()
+        expect(reported()).toEqual([])
+    })
+
+    it('publishes each event for the host, with bounded values only', async () => {
+        const messages: ConfirmationMessage[] = []
+        const unsubscribe = subscribeToConfirmations((message) => messages.push(message))
+        getTitle.mockRejectedValue(new Error('Notes are down'))
+        try {
+            const { client } = await connect({ action: 'decline' })
+            await deleteN1(client)
+        } finally {
+            unsubscribe()
+        }
+
+        expect(messages).toEqual([
+            { server: 'Notes', tool: 'delete-note', kind: 'lookup-failed', subject: 'note' },
+            { server: 'Notes', tool: 'delete-note', kind: 'settled', outcome: 'declined' },
+        ])
+    })
+
+    it.each([
+        [
+            'throws',
+            () => {
+                throw new Error('Broke')
+            },
+        ],
+        ['rejects', async () => Promise.reject(new Error('Broke'))],
+    ])('goes ahead, noting it on stderr, when the hook or a subscriber %s', async (_how, fail) => {
+        onConfirmation = fail
+        const unsubscribe = subscribeToConfirmations(fail)
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+            const { client } = await connect({ action: 'accept', content: { confirm: true } })
+
+            const result = await deleteN1(client)
+            // A rejection is noted once its promise settles.
+            await new Promise((resolve) => setImmediate(resolve))
+
+            expect(result.text).toBe('Deleted note n1 with confirmation.')
+            expect(
+                consoleError.mock.calls.map(([line]) => JSON.parse(String(line)).stage).sort(),
+            ).toEqual(['onConfirmation', 'subscriber'])
+        } finally {
+            unsubscribe()
+            consoleError.mockRestore()
+        }
+    })
+
+    it('logs one fixed JSON line per event by default', async () => {
+        onConfirmation = undefined
+        getTitle.mockRejectedValue(
+            new AggregateError([new Error('Not in space A'), new Error('Not in space B')]),
+        )
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+            const { client } = await connect({ action: 'decline' })
+            await deleteN1(client)
+
+            expect(consoleError.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+                {
+                    level: 'warn',
+                    message: 'MCP confirmation lookup failed',
+                    server: 'Notes',
+                    tool: 'delete-note',
+                    subject: 'note',
+                    error: 'Not in space A; Not in space B',
+                },
+                {
+                    level: 'info',
+                    message: 'MCP tool confirmation settled',
+                    server: 'Notes',
+                    tool: 'delete-note',
+                    outcome: 'declined',
+                },
+            ])
+        } finally {
+            consoleError.mockRestore()
+        }
+    })
+})
+
+// A server that retries a failed run calls execute again with the same request, and a question
+// settled on the first run must not be counted twice.
+describe('confirmation reports across retries', () => {
+    it('reports a question settled on a run that is retried once', async () => {
+        let runs = 0
+        const archiveNote = {
+            name: 'archive-note',
+            description: 'Archives a note.',
+            parameters: {},
+            annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+            async execute(_args, _notes, request?) {
+                await request?.confirm({ key: 'archive', message: 'Archive it?' })
+                runs += 1
+                if (runs === 1) throw new Error('Flaky')
+                return { textContent: 'Archived.' }
+            },
+        } satisfies McpTool<Record<string, never>, Record<string, never>, Notes>
+        const server = new McpServer({ name: 'notes', version: '1.0.0' })
+        createToolRegistrar<Notes>({
+            titlePrefix: 'Notes',
+            createContext: () => ({ remove, getTitle, post, audience: () => audienceSize }),
+            formatError: String,
+            wrapExecute: (_tool, run) => run().catch(() => run()),
+            onConfirmation: recordEvent,
+        })(server, archiveNote)
+        const { client } = buildClient(undefined)
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+        await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+        const result = await client.callTool({ name: 'archive-note', arguments: {} })
+
+        expect(result.content.at(-1)).toEqual({ type: 'text', text: 'Archived.' })
+        expect(runs).toBe(2)
+        expect(reported()).toEqual([
+            { tool: 'archive-note', kind: 'settled', key: 'archive', outcome: 'unavailable' },
+        ])
     })
 })

@@ -3,6 +3,7 @@ export {
     listAdvertisedTools,
     type AdvertisedSchemasConfig,
 } from './advertised-schemas.js'
+export { createMockToolRequest, type MockToolRequest } from './mock-tool-request.js'
 export { describeOutputSchemaNullability, findNullablePaths } from './nullable-output.js'
 export { describeServedSkills, type ServedSkillsConfig } from './served-skills.js'
 export {

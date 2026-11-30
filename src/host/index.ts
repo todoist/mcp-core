@@ -12,3 +12,8 @@ export {
     type TokenVerdictCache,
     type TokenVerdictCacheOptions,
 } from './verdict-cache.js'
+export {
+    CONFIRMATION_CHANNEL,
+    type ConfirmationMessage,
+    subscribeToConfirmations,
+} from './confirmations.js'

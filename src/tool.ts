@@ -62,6 +62,28 @@ export type Confirmation =
     | { status: 'declined' }
     | { status: 'unavailable' }
 
+/** How a question was settled: by the user's answer, or because the client cannot ask. */
+export type SettledOutcome = Exclude<Confirmation['status'], 'asking'>
+
+/** What a question's `message` function is given to build the question with. */
+export type QuestionContext = {
+    /**
+     * Runs a lookup made only to word the question, such as the name of what is about to be
+     * deleted. The question is clearer with the name in it, but a failed lookup must not stop an
+     * action the user may well confirm: the failure is reported (`onConfirmation`) and this
+     * resolves to `undefined`, so the question names the item by its ID instead.
+     *
+     * `subject` says what was looked up ("task", "project"). Keep it to a small fixed set: failures
+     * are counted by it. An error `fatal` accepts is thrown instead, for a lookup whose failure
+     * means the action cannot succeed either, so there is nothing to ask.
+     */
+    lookUp: <T>(
+        subject: string,
+        lookup: () => Promise<T>,
+        options?: { fatal?: (error: unknown) => boolean },
+    ) => Promise<T | undefined>
+}
+
 /** The MCP request a tool call is serving, for asking the user before acting. */
 export type ToolRequest = {
     /**
@@ -72,14 +94,18 @@ export type ToolRequest = {
      * find the first answer and act without asking. `message` says
      * exactly what will happen. Pass `message` as a function when building it costs a lookup,
      * such as the name of what is about to be deleted: it is called only when the question is
-     * asked, not on the call that carries the answer or when the client cannot ask.
+     * asked, not on the call that carries the answer or when the client cannot ask, and it is
+     * given a {@link QuestionContext} for those lookups.
+     *
+     * How each question is settled is reported once per call (`onConfirmation`), so declines and
+     * clients that cannot ask can be counted against confirmations.
      *
      * The answer comes from the client and is not proof the user saw the question: this keeps a
      * model from acting alone, not a client from bypassing it.
      */
     confirm: (question: {
         key: string
-        message: string | (() => string | Promise<string>)
+        message: string | ((context: QuestionContext) => string | Promise<string>)
     }) => Promise<Confirmation>
     /**
      * The user's answer to the question named `key` when this call carries one, without ever

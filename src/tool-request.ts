@@ -8,7 +8,7 @@ import {
     type ServerContext,
 } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import type { Confirmation, ToolRequest } from './tool.js'
+import type { Confirmation, QuestionContext, SettledOutcome, ToolRequest } from './tool.js'
 
 const confirmationContent = z.object({ confirm: z.boolean() })
 
@@ -35,13 +35,56 @@ function canAskWithForm(server: McpServer, serverContext: ServerContext): boolea
     return elicitation.form !== undefined || elicitation.url === undefined
 }
 
-/** The `ToolRequest` a tool receives for one MCP call. */
-export function createToolRequest(server: McpServer, serverContext: ServerContext): ToolRequest {
+/**
+ * The context a question's `message` function is built with. `onLookupFailed` hears each lookup
+ * that failed and fell back, and not one whose `fatal` accepted the error and threw.
+ */
+export function createQuestionContext(
+    onLookupFailed: (subject: string, error: unknown) => void,
+): QuestionContext {
+    return {
+        async lookUp(subject, lookup, { fatal } = {}) {
+            try {
+                return await lookup()
+            } catch (error) {
+                if (fatal?.(error)) throw error
+                onLookupFailed(subject, error)
+                return undefined
+            }
+        },
+    }
+}
+
+/** What a call's confirmations report: how a question was settled, or a failed lookup for one. */
+export type ConfirmationReport =
+    | { kind: 'settled'; key: string; outcome: SettledOutcome }
+    | { kind: 'lookup-failed'; key: string; subject: string; error: unknown }
+
+/**
+ * The `ToolRequest` a tool receives for one MCP call. `report` hears how each question was
+ * settled, once per key however often the tool reads it (a retry runs the tool again with the
+ * same request), and each lookup for a question's wording that failed.
+ */
+export function createToolRequest(
+    server: McpServer,
+    serverContext: ServerContext,
+    report: (event: ConfirmationReport) => void = () => undefined,
+): ToolRequest {
+    const settled = new Set<string>()
+
+    function settle<Outcome extends SettledOutcome>(key: string, outcome: Outcome): Outcome {
+        if (!settled.has(key)) {
+            settled.add(key)
+            report({ kind: 'settled', key, outcome })
+        }
+        return outcome
+    }
+
     function answer(key: string): 'confirmed' | 'declined' | undefined {
         const responses = serverContext.mcpReq.inputResponses
         if (responses === undefined || !(key in responses)) return undefined
         const content = acceptedContent(responses, key, confirmationContent)
-        return content?.confirm === true ? 'confirmed' : 'declined'
+        return settle(key, content?.confirm === true ? 'confirmed' : 'declined')
     }
 
     return {
@@ -49,14 +92,28 @@ export function createToolRequest(server: McpServer, serverContext: ServerContex
         async confirm({ key, message }): Promise<Confirmation> {
             const given = answer(key)
             if (given) return { status: given }
-            if (!canAskWithForm(server, serverContext)) return { status: 'unavailable' }
+            if (!canAskWithForm(server, serverContext)) {
+                return { status: settle(key, 'unavailable') }
+            }
             return {
                 status: 'asking',
                 result: {
                     inputRequired: inputRequired({
                         inputRequests: {
                             [key]: inputRequired.elicit({
-                                message: typeof message === 'function' ? await message() : message,
+                                message:
+                                    typeof message === 'function'
+                                        ? await message(
+                                              createQuestionContext((subject, error) =>
+                                                  report({
+                                                      kind: 'lookup-failed',
+                                                      key,
+                                                      subject,
+                                                      error,
+                                                  }),
+                                              ),
+                                          )
+                                        : message,
                                 requestedSchema: confirmationForm,
                             }),
                         },

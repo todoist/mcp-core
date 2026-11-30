@@ -43,12 +43,12 @@ oxlint + oxfmt · semantic-release.
 
 ## Public API surface (`package.json#exports`)
 
-| Subpath                     | Provides                                                                                                                                                                                                                                                                  | Peers it needs                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `.` (root)                  | The tool types, `createToolRegistrar`, `getToolOutput`, `removeNullFields`, schema cache, annotations                                                                                                                                                                     | `@modelcontextprotocol/server`, `zod`                                           |
-| `@todoist/mcp-core/host`    | `validateBearerToken`, `TokenValidationError`, the host contract types (`TokenValidationResult`, `ValidateToken`, `McpServerOptions`), and the host's helpers (`isTransientValidationError`, `getValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache`) | none                                                                            |
-| `@todoist/mcp-core/skills`  | `createSkillsRegistrar`, `McpSkill`: serve skills over the `io.modelcontextprotocol/skills` extension                                                                                                                                                                     | `@modelcontextprotocol/server` 2.4 or later                                     |
-| `@todoist/mcp-core/testing` | `describeServedSkills`, `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint` and the helpers they use                                                                                                  | the above; also imports `@modelcontextprotocol/client` and `vitest`, undeclared |
+| Subpath                     | Provides                                                                                                                                                                                                                                                                                                                         | Peers it needs                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `.` (root)                  | The tool types, `createToolRegistrar`, `getToolOutput`, `removeNullFields`, schema cache, annotations                                                                                                                                                                                                                            | `@modelcontextprotocol/server`, `zod`                                           |
+| `@todoist/mcp-core/host`    | `validateBearerToken`, `TokenValidationError`, the host contract types (`TokenValidationResult`, `ValidateToken`, `McpServerOptions`), and the host's helpers (`isTransientValidationError`, `getValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache`), and `subscribeToConfirmations` to count confirmations | none                                                                            |
+| `@todoist/mcp-core/skills`  | `createSkillsRegistrar`, `McpSkill`: serve skills over the `io.modelcontextprotocol/skills` extension                                                                                                                                                                                                                            | `@modelcontextprotocol/server` 2.4 or later                                     |
+| `@todoist/mcp-core/testing` | `describeServedSkills`, `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint` and the helpers they use, and `createMockToolRequest`                                                                                                                            | the above; also imports `@modelcontextprotocol/client` and `vitest`, undeclared |
 
 ## `src/` tree
 
@@ -59,7 +59,10 @@ src/
 │                         # RequiredToolAnnotations, ToolSchemaSource (types only)
 ├─ register-tool.ts       # createToolRegistrar: the registration callback and its hooks
 ├─ tool-request.ts        # createToolRequest: the ToolRequest each MCP call passes `execute`
-│                         # (confirm: ask the user over elicitation, gated on client capabilities)
+│                         # (confirm: ask the user over elicitation, gated on client capabilities;
+│                         # reports each settled question and failed lookup), createQuestionContext
+├─ confirmation-channel.ts # CONFIRMATION_CHANNEL and publishConfirmation (diagnostics_channel)
+├─ isolate.ts             # runIsolated: run a reporting callback whose failure must not reach the call
 ├─ tool-output.ts         # getToolOutput (content order, JSON copy, null stripping), getErrorOutput
 ├─ sanitize.ts            # removeNullFields, with verbatim keys
 ├─ tool-schemas.ts        # getToolSchemas: Zod shapes to Standard Schemas with a cached JSON form
@@ -73,12 +76,14 @@ src/
 │  ├─ transient.ts        # isTransientValidationError
 │  ├─ rate-limit.ts       # getValidationRateLimit, ValidationRateLimit
 │  ├─ challenge.ts        # buildBearerChallenge
+│  ├─ confirmations.ts    # subscribeToConfirmations: count what every server settles
 │  └─ verdict-cache.ts    # createTokenVerdictCache
 ├─ skills/                # ./skills subpath: serving skills
 │  ├─ index.ts            # ./skills barrel
 │  └─ skills.ts           # createSkillsRegistrar, McpSkill
 └─ testing/               # ./testing subpath: suites the servers run over their own tools
    ├─ index.ts            # ./testing barrel
+   ├─ mock-tool-request.ts # createMockToolRequest: a ToolRequest for calling execute directly
    ├─ served-skills.ts    # describeServedSkills
    ├─ in-memory-client.ts # withClient: an in-memory client connected to a server, then closed
    ├─ nullable-output.ts  # findNullablePaths, describeOutputSchemaNullability
@@ -97,4 +102,6 @@ schemas once (`getToolSchemas`, cached per tool object across servers), titles i
 SDK has validated the arguments: `createContext(tool, serverContext)` builds what `execute`
 receives, `wrapExecute` (if given) runs around it, and `getToolOutput` shapes the result. A throw
 goes to `onError` (default: log the tool name and error, never the arguments) and comes back to
-the model as `getErrorOutput(formatError(error))`.
+the model as `getErrorOutput(formatError(error))`. Each question the tool's `ToolRequest` settles,
+and each failed lookup for one, goes to `onConfirmation` (default: one fixed JSON line) and is
+published on `CONFIRMATION_CHANNEL` for the host.
