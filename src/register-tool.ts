@@ -8,10 +8,21 @@ import type {
 import type { z } from 'zod'
 import { getMcpAnnotations } from './annotations.js'
 import { normalizeToolMeta } from './app-meta.js'
+import { publishConfirmation } from './confirmation-channel.js'
 import { getErrorOutput, getToolOutput, type ToolOutputOptions } from './tool-output.js'
-import { createToolRequest } from './tool-request.js'
+import { type ConfirmationReport, createToolRequest } from './tool-request.js'
 import { getToolSchemas } from './tool-schemas.js'
 import type { AnyMcpTool, ExecuteResult, ToolRequest } from './tool.js'
+
+/**
+ * How a question a tool asked was settled, or a lookup for its wording that failed. Reported once
+ * per question per call; `key` is the question's own key.
+ */
+export type ConfirmationEvent<Context> = {
+    tool: AnyMcpTool<Context>
+    /** As the SDK validated them. Write tools carry user content here, so log with care. */
+    args: Record<string, unknown>
+} & ConfirmationReport
 
 /** A tool call that threw. */
 export type ToolFailure<Context> = {
@@ -41,6 +52,14 @@ export type ToolRegistrarOptions<Context> = ToolOutputOptions & {
      * tool name and the error, never the arguments.
      */
     onError?: (failure: ToolFailure<Context>) => void
+    /**
+     * Called when a question a tool asked is settled (confirmed, declined, or unavailable because
+     * the client cannot ask) and when a lookup made only to word one fails. The default logs one
+     * JSON line with a fixed message per event, never the arguments, so a log-based metric can
+     * count them. Each event is also published on `CONFIRMATION_CHANNEL` for the host, whatever
+     * this does. Neither can fail the call.
+     */
+    onConfirmation?: (event: ConfirmationEvent<Context>) => void
 }
 
 /** Registers one tool on one server. */
@@ -48,6 +67,36 @@ export type RegisterTool<Context> = (server: McpServer, tool: AnyMcpTool<Context
 
 function logToolFailure({ tool, error }: { tool: { name: string }; error: unknown }): void {
     console.error(`Error executing tool ${tool.name}:`, error)
+}
+
+/** An error's message, with each reason when several lookups all failed. */
+function describeError(error: unknown): string {
+    if (error instanceof AggregateError) return error.errors.map(describeError).join('; ')
+    return error instanceof Error ? error.message : String(error)
+}
+
+function logConfirmation(
+    server: string,
+    event: { tool: { name: string } } & ConfirmationReport,
+): void {
+    const line =
+        event.kind === 'settled'
+            ? {
+                  level: 'info',
+                  message: 'MCP tool confirmation settled',
+                  server,
+                  tool: event.tool.name,
+                  outcome: event.outcome,
+              }
+            : {
+                  level: 'warn',
+                  message: 'MCP confirmation lookup failed',
+                  server,
+                  tool: event.tool.name,
+                  subject: event.subject,
+                  error: describeError(event.error),
+              }
+    console.error(JSON.stringify(line))
 }
 
 /**
@@ -64,6 +113,7 @@ export function createToolRegistrar<Context>({
     formatError,
     wrapExecute,
     onError = logToolFailure,
+    onConfirmation = (event) => logConfirmation(titlePrefix, event),
     ...outputOptions
 }: ToolRegistrarOptions<Context>): RegisterTool<Context> {
     return (server, tool) => {
@@ -84,7 +134,29 @@ export function createToolRegistrar<Context>({
             serverContext,
         ): Promise<CallToolResult | InputRequiredResult> => {
             try {
-                const request = createToolRequest(server, serverContext)
+                const request = createToolRequest(server, serverContext, (report) => {
+                    // Counting a confirmation must never change how the call goes.
+                    try {
+                        publishConfirmation(
+                            report.kind === 'settled'
+                                ? {
+                                      server: titlePrefix,
+                                      tool: tool.name,
+                                      kind: 'settled',
+                                      outcome: report.outcome,
+                                  }
+                                : {
+                                      server: titlePrefix,
+                                      tool: tool.name,
+                                      kind: 'lookup-failed',
+                                      subject: report.subject,
+                                  },
+                        )
+                    } catch {}
+                    try {
+                        onConfirmation({ tool, args, ...report })
+                    } catch {}
+                })
                 const run = () => execute(args, createContext(tool, serverContext), request)
                 const result = await (wrapExecute ? wrapExecute(tool, run) : run())
                 if (result.inputRequired) return result.inputRequired

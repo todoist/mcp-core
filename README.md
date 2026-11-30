@@ -25,18 +25,19 @@ The MCP SDK and Zod are peer dependencies, so the server and the core share one 
 
 ## What's in it
 
-| Module              | Key exports                                                                                                                                                                                                                                                                 |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tool`              | `McpTool`, `AnyMcpTool`, `ToolResult`, `ExecuteResult`, `ToolRequest`, `Confirmation`, `InputRequiredToolResult`, `RequiredToolAnnotations`, `ToolSchemaSource` (types)                                                                                                     |
-| `register-tool`     | `createToolRegistrar`, `ToolRegistrarOptions`, `RegisterTool`, `ToolFailure`                                                                                                                                                                                                |
-| `tool-output`       | `getToolOutput`, `getErrorOutput`, `ToolOutputOptions`                                                                                                                                                                                                                      |
-| `sanitize`          | `removeNullFields`, `RemoveNullFieldsOptions`                                                                                                                                                                                                                               |
-| `tool-schemas`      | `getToolSchemas`, `ToolSchemas`                                                                                                                                                                                                                                             |
-| `annotations`       | `getMcpAnnotations`, `formatToolTitle`                                                                                                                                                                                                                                      |
-| `app-meta`          | `normalizeToolMeta`                                                                                                                                                                                                                                                         |
-| `host` (subpath)    | `validateBearerToken`, `ValidateBearerTokenOptions`, `TokenValidationError`, `TokenValidationResult`, `ValidateToken`, `McpServerOptions`, `isTransientValidationError`, `getValidationRateLimit`, `ValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache` |
-| `skills` (subpath)  | `createSkillsRegistrar`, `McpSkill`, `SkillsRegistrarOptions`                                                                                                                                                                                                               |
-| `testing` (subpath) | `describeServedSkills`, `ServedSkillsConfig`, `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint`, `measureTokenFootprint`, `findNullablePaths`, `listAdvertisedTools`                                  |
+| Module              | Key exports                                                                                                                                                                                                                                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tool`              | `McpTool`, `AnyMcpTool`, `ToolResult`, `ExecuteResult`, `ToolRequest`, `Confirmation`, `SettledOutcome`, `QuestionContext`, `InputRequiredToolResult`, `RequiredToolAnnotations`, `ToolSchemaSource` (types)                                                                                                                                           |
+| `register-tool`     | `createToolRegistrar`, `ToolRegistrarOptions`, `RegisterTool`, `ToolFailure`, `ConfirmationEvent`                                                                                                                                                                                                                                                      |
+| `tool-request`      | `ConfirmationReport` (type)                                                                                                                                                                                                                                                                                                                            |
+| `tool-output`       | `getToolOutput`, `getErrorOutput`, `ToolOutputOptions`                                                                                                                                                                                                                                                                                                 |
+| `sanitize`          | `removeNullFields`, `RemoveNullFieldsOptions`                                                                                                                                                                                                                                                                                                          |
+| `tool-schemas`      | `getToolSchemas`, `ToolSchemas`                                                                                                                                                                                                                                                                                                                        |
+| `annotations`       | `getMcpAnnotations`, `formatToolTitle`                                                                                                                                                                                                                                                                                                                 |
+| `app-meta`          | `normalizeToolMeta`                                                                                                                                                                                                                                                                                                                                    |
+| `host` (subpath)    | `validateBearerToken`, `ValidateBearerTokenOptions`, `TokenValidationError`, `TokenValidationResult`, `ValidateToken`, `McpServerOptions`, `isTransientValidationError`, `getValidationRateLimit`, `ValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache`, `subscribeToConfirmations`, `CONFIRMATION_CHANNEL`, `ConfirmationMessage` |
+| `skills` (subpath)  | `createSkillsRegistrar`, `McpSkill`, `SkillsRegistrarOptions`                                                                                                                                                                                                                                                                                          |
+| `testing` (subpath) | `createMockToolRequest`, `MockToolRequest`, `describeServedSkills`, `ServedSkillsConfig`, `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint`, `measureTokenFootprint`, `findNullablePaths`, `listAdvertisedTools`                                                                 |
 
 ## Usage
 
@@ -91,6 +92,8 @@ export function getMcpServer({ token }: { token: string }): McpServer {
         wrapExecute: (tool, run) => withRetry(run),
         // Optional: replaces the default log line, which never includes the arguments.
         onError: ({ tool, error }) => logger.error({ tool: tool.name, error }),
+        // Optional: replaces the default log line for each settled question and failed lookup.
+        onConfirmation: ({ tool, kind, key }) => logger.info({ tool: tool.name, kind, key }),
     })
     for (const tool of [findNotes]) register(server, tool)
 
@@ -105,7 +108,8 @@ For each tool this:
 - fills in both forms of an MCP Apps UI resource (`_meta.ui.resourceUri` and `_meta['ui/resourceUri']`) when the tool sets one;
 - passes `execute` a `ToolRequest` as its third argument, below;
 - shapes every result with `getToolOutput`, below, except a question for the user (`inputRequired`), which goes out as is;
-- catches anything `execute` throws, passes it to `onError`, and returns `formatError`'s text to the model as an `isError` result.
+- catches anything `execute` throws, passes it to `onError`, and returns `formatError`'s text to the model as an `isError` result;
+- reports how each question the tool asked was settled, and each lookup for its wording that failed, to `onConfirmation` and to the host (below).
 
 `createContext` receives the tool and the SDK's `ServerContext`, so a long-running tool can read `serverContext.mcpReq.signal` or send progress notifications.
 
@@ -119,7 +123,10 @@ async execute({ id }, api, request?) {
         key: 'delete',
         // Built only when the question is asked: not on the retry carrying the answer, nor for
         // a client that cannot ask.
-        message: async () => `Delete "${(await api.get(id)).title}"? It cannot be restored.`,
+        message: async ({ lookUp }) => {
+            const note = await lookUp('note', () => api.get(id))
+            return `Delete ${note ? `"${note.title}"` : `note ${id}`}? It cannot be restored.`
+        },
     })) ?? { status: 'unavailable' }
     if (confirmation.status === 'asking') return confirmation.result
     if (confirmation.status === 'declined') return { textContent: `Kept note ${id}.` }
@@ -127,6 +134,8 @@ async execute({ id }, api, request?) {
     return { textContent: `Deleted note ${id}.` }
 }
 ```
+
+`lookUp` runs a lookup made only to word the question. The name makes the question clearer, but a failed lookup must not stop an action the user may well confirm, so it resolves to `undefined` and the question names the item by its ID instead. Pass `{ fatal: (error) => … }` for errors that mean the action cannot succeed either, such as a project the user has no access to: those are thrown, and the call fails before asking.
 
 - `asking`: return `result`. The client shows the question as a form with one ticked "Confirm" box, then calls the tool again with the same arguments and the answer. This works on both protocol revisions: on 2026-07-28 the client sends the call again itself; on 2025-11-25 the SDK asks the client and runs the tool again.
 - `confirmed` or `declined`: the call carries the answer. Declining, dismissing the form, or unticking the box all count as declined.
@@ -145,6 +154,15 @@ if (given === undefined && (await api.audience(channelId)) >= 10) {
     if (confirmation?.status === 'declined') return { textContent: 'Not posted.' }
 }
 ```
+
+#### Counting confirmations
+
+Each call reports how each of its questions was settled, once per key however often the tool reads it: `confirmed`, `declined`, or `unavailable` for a client that cannot ask. It also reports each lookup that failed, with its `subject`. A question still being asked is reported once its answer arrives.
+
+- `onConfirmation` hears each event, with the tool and its arguments. The default logs one JSON line with a fixed message, `MCP tool confirmation settled` with `outcome` or `MCP confirmation lookup failed` with `subject` and the error, plus `server` (the `titlePrefix`) and `tool`, and never the arguments, so a log-based metric can count them.
+- Every event is also published on the `CONFIRMATION_CHANNEL` diagnostics channel, whatever `onConfirmation` does, for the host to count (below).
+
+Neither can fail the call: anything they throw is swallowed.
 
 ### Serving skills
 
@@ -265,6 +283,20 @@ async function checkToken(token: string, baseUrl: string): Promise<Response | 'p
 - `getValidationRateLimit`: for a 429, the API rate-limiting the token's user, `{ retryAfterSeconds }` from its `Retry-After` (undefined when it sent none, so the host picks a wait); undefined for anything else. Answer 429 with `Retry-After` rather than letting the request through, where the same limit would refuse it again.
 - `buildBearerChallenge`: `Bearer`, with `error="…"`, `resource_metadata="…"` and `scope="…"` (from `scopes`, space-separated) when given. Pass `error: 'invalid_token'` on a 401 for a token that was sent and refused, `'insufficient_scope'` on a 403, and no `error` when the request carried no token (RFC 6750 §3.1). MCP clients request the challenge's `scope` ahead of the metadata's `scopes_supported`, so pass the resource's scopes to help a client that never reads the metadata.
 - `createTokenVerdictCache`: verdicts keyed by token and base URL, kept for `ttlMs`, the oldest dropped when full.
+- `subscribeToConfirmations`: hears every confirmation the servers in the process settle, and every failed lookup, as a `ConfirmationMessage` carrying only bounded values (`server`, `tool`, and an `outcome` or `subject`), to count them. Every copy of this package publishes on the same channel, so one subscription covers servers built against different versions. It returns a function that stops listening. The listener runs inside the tool call, and anything it throws is swallowed.
+
+```ts
+import { subscribeToConfirmations } from '@todoist/mcp-core/host'
+
+subscribeToConfirmations((message) => {
+    const reason = message.kind === 'settled' ? message.outcome : message.subject
+    metrics.increment(`mcp.confirmation.${message.kind}`, {
+        server: message.server,
+        tool: message.tool,
+        reason,
+    })
+})
+```
 
 ### Contract tests
 
@@ -325,6 +357,18 @@ A server that serves skills runs `describeServedSkills({ createServer, skills })
 - every file reads back matching its listing, as a client checks before using it;
 - every tool a skill names in bold is advertised;
 - the instructions never route to a skill, since only some clients can load one.
+
+`createMockToolRequest(status)` stands in for the `ToolRequest` when a test calls a tool's `execute` directly. Every question settles as `status`. With `asking`, it builds each message as a real request does, `lookUp` included, and records it in `questions`, with any failed lookup in `lookupFailures`:
+
+```ts
+import { createMockToolRequest } from '@todoist/mcp-core/testing'
+
+const request = createMockToolRequest('asking')
+await deleteNote.execute({ id: 'n1' }, api, request)
+expect(request.questions).toEqual([
+    { key: 'delete', message: 'Delete "Groceries"? It cannot be restored.' },
+])
+```
 
 ## Rules for tools
 
