@@ -19,6 +19,8 @@ The MCP SDK and Zod are peer dependencies, so the server and the core share one 
 | `@modelcontextprotocol/server` | `^2.2.0` |
 | `zod`                          | `^4.3.0` |
 
+`./skills` needs `@modelcontextprotocol/server` 2.4 or later, the first with the skills extension. The root entry and `./host` work with 2.2.
+
 `./testing` also imports `vitest` (4.1 or later) and `@modelcontextprotocol/client` (2.2 or later), from the server's own devDependencies. They are deliberately not peers: npm installs a peer of a production dependency in production, so declaring them would put vitest in every server's `npm ci --omit=dev`.
 
 ## What's in it
@@ -33,7 +35,8 @@ The MCP SDK and Zod are peer dependencies, so the server and the core share one 
 | `annotations`       | `getMcpAnnotations`, `formatToolTitle`                                                                                                                                                                                                                                      |
 | `app-meta`          | `normalizeToolMeta`                                                                                                                                                                                                                                                         |
 | `host` (subpath)    | `validateBearerToken`, `ValidateBearerTokenOptions`, `TokenValidationError`, `TokenValidationResult`, `ValidateToken`, `McpServerOptions`, `isTransientValidationError`, `getValidationRateLimit`, `ValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache` |
-| `testing` (subpath) | `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint`, `measureTokenFootprint`, `findNullablePaths`, `listAdvertisedTools`                                                                                |
+| `skills` (subpath)  | `createSkillsRegistrar`, `McpSkill`, `SkillsRegistrarOptions`                                                                                                                                                                                                               |
+| `testing` (subpath) | `describeServedSkills`, `ServedSkillsConfig`, `describeOutputSchemaNullability`, `describeAdvertisedToolSchemas`, `describeToolAnnotations`, `describeTokenFootprint`, `measureTokenFootprint`, `findNullablePaths`, `listAdvertisedTools`                                  |
 
 ## Usage
 
@@ -142,6 +145,40 @@ if (given === undefined && (await api.audience(channelId)) >= 10) {
     if (confirmation?.status === 'declined') return { textContent: 'Not posted.' }
 }
 ```
+
+### Serving skills
+
+A skill is a workflow a client loads into the model's context only when a task calls for it, served over the `io.modelcontextprotocol/skills` extension. Guidance too long for the `instructions` block, which every request carries, can be spelled out there in full. Only some clients load skills, so routing and safety rules stay in the instructions and tool descriptions.
+
+```ts
+import { createSkillsRegistrar, type McpSkill } from '@todoist/mcp-core/skills'
+
+const planMyDay: McpSkill = {
+    name: 'plan-my-day',
+    files: {
+        'SKILL.md': `---
+name: plan-my-day
+description: Plan the user's day. Use when they ask what to work on today.
+---
+
+Read today's tasks with **find-tasks**, then propose an order.
+`,
+    },
+}
+
+// Once per process: the listing's file digests are hashed on first use and kept.
+const registerSkills = createSkillsRegistrar([planMyDay], {
+    cacheHint: { ttlMs: 3_600_000, cacheScope: 'private' },
+})
+
+export function getMcpServer(): McpServer {
+    const server = new McpServer({ name: 'notes', version: '1.0.0' })
+    registerSkills(server) // before the server connects
+    return server
+}
+```
+
+`SKILL.md` starts with YAML frontmatter whose `name` equals the skill's `name` and whose `description` says what it does and when to reach for it: that is all a model sees until it loads the skill. Other files are served next to it under `skill://<name>/`. Name each tool in bold (`**find-tasks**`), which `describeServedSkills` checks against the tools the server advertises.
 
 ### The wire shape of a result
 
@@ -280,6 +317,13 @@ describeToolAnnotations({
 
 - `describeTokenFootprint`: the fixed cost every session pays (the `tools/list` payload as one array, plus `instructions`) stays under `budget`, and either half going missing fails too. It prints the cost per tool. Treat the budget as a ratchet: a rise needs justifying in the change that causes it. `measureTokenFootprint` returns the same numbers. The tokenizer is yours to pass, so mcp-core depends on none.
 - `describeToolAnnotations`: every advertised tool has exactly the expected annotations, title and defaults included (`openWorldHint` defaults to false), and every expected tool is advertised. Clients decide from these whether a call needs the user's confirmation.
+
+A server that serves skills runs `describeServedSkills({ createServer, skills })`. It checks:
+
+- the server serves exactly those skills;
+- every file reads back matching its listing, as a client checks before using it;
+- every tool a skill names in bold is advertised;
+- the instructions never route to a skill, since only some clients can load one.
 
 ## Rules for tools
 
