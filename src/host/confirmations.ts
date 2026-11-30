@@ -1,5 +1,6 @@
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { CONFIRMATION_CHANNEL, type ConfirmationMessage } from '../confirmation-channel.js'
+import { runIsolated } from '../isolate.js'
 
 /**
  * Hears every confirmation the servers in this process settle, and every lookup for a question's
@@ -7,18 +8,16 @@ import { CONFIRMATION_CHANNEL, type ConfirmationMessage } from '../confirmation-
  * one subscription covers servers built against different versions of it. Returns a function that
  * stops listening.
  *
- * The listener runs synchronously inside the tool call, so keep it to counting. Anything it throws
- * is swallowed and never reaches the call.
+ * The listener runs synchronously inside the tool call, so keep it to counting. A throw, or a
+ * promise it returns that rejects, is noted on stderr and never reaches the call.
  */
 export function subscribeToConfirmations(
     listener: (message: ConfirmationMessage) => void,
 ): () => void {
+    // diagnostics_channel rethrows a subscriber's error as an uncaught exception, which would
+    // take the process down over a counter.
     const onMessage = (message: unknown) => {
-        // diagnostics_channel rethrows a subscriber's error as an uncaught exception, which
-        // would take the process down over a counter.
-        try {
-            listener(message as ConfirmationMessage)
-        } catch {}
+        runIsolated('subscriber', () => listener(message as ConfirmationMessage))
     }
     subscribe(CONFIRMATION_CHANNEL, onMessage)
     return () => {

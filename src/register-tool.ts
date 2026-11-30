@@ -9,14 +9,15 @@ import type { z } from 'zod'
 import { getMcpAnnotations } from './annotations.js'
 import { normalizeToolMeta } from './app-meta.js'
 import { publishConfirmation } from './confirmation-channel.js'
+import { describeError, runIsolated } from './isolate.js'
 import { getErrorOutput, getToolOutput, type ToolOutputOptions } from './tool-output.js'
 import { type ConfirmationReport, createToolRequest } from './tool-request.js'
 import { getToolSchemas } from './tool-schemas.js'
 import type { AnyMcpTool, ExecuteResult, ToolRequest } from './tool.js'
 
 /**
- * How a question a tool asked was settled, or a lookup for its wording that failed. Reported once
- * per question per call; `key` is the question's own key.
+ * How a question a tool asked was settled, reported once per key per call, or a lookup for its
+ * wording that failed, reported each time one fails. `key` is the question's own key.
  */
 export type ConfirmationEvent<Context> = {
     tool: AnyMcpTool<Context>
@@ -57,7 +58,7 @@ export type ToolRegistrarOptions<Context> = ToolOutputOptions & {
      * the client cannot ask) and when a lookup made only to word one fails. The default logs one
      * JSON line with a fixed message per event, never the arguments, so a log-based metric can
      * count them. Each event is also published on `CONFIRMATION_CHANNEL` for the host, whatever
-     * this does. Neither can fail the call.
+     * this does. Neither can fail the call: a throw or a rejected promise is noted on stderr.
      */
     onConfirmation?: (event: ConfirmationEvent<Context>) => void
 }
@@ -67,12 +68,6 @@ export type RegisterTool<Context> = (server: McpServer, tool: AnyMcpTool<Context
 
 function logToolFailure({ tool, error }: { tool: { name: string }; error: unknown }): void {
     console.error(`Error executing tool ${tool.name}:`, error)
-}
-
-/** An error's message, with each reason when several lookups all failed. */
-function describeError(error: unknown): string {
-    if (error instanceof AggregateError) return error.errors.map(describeError).join('; ')
-    return error instanceof Error ? error.message : String(error)
 }
 
 function logConfirmation(
@@ -136,7 +131,7 @@ export function createToolRegistrar<Context>({
             try {
                 const request = createToolRequest(server, serverContext, (report) => {
                     // Counting a confirmation must never change how the call goes.
-                    try {
+                    runIsolated('publish', () =>
                         publishConfirmation(
                             report.kind === 'settled'
                                 ? {
@@ -151,11 +146,9 @@ export function createToolRegistrar<Context>({
                                       kind: 'lookup-failed',
                                       subject: report.subject,
                                   },
-                        )
-                    } catch {}
-                    try {
-                        onConfirmation({ tool, args, ...report })
-                    } catch {}
+                        ),
+                    )
+                    runIsolated('onConfirmation', () => onConfirmation({ tool, args, ...report }))
                 })
                 const run = () => execute(args, createContext(tool, serverContext), request)
                 const result = await (wrapExecute ? wrapExecute(tool, run) : run())

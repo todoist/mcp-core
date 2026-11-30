@@ -62,6 +62,7 @@ src/
 │                         # (confirm: ask the user over elicitation, gated on client capabilities;
 │                         # reports each settled question and failed lookup), createQuestionContext
 ├─ confirmation-channel.ts # CONFIRMATION_CHANNEL and publishConfirmation (diagnostics_channel)
+├─ isolate.ts             # runIsolated: run a reporting callback whose failure must not reach the call
 ├─ tool-output.ts         # getToolOutput (content order, JSON copy, null stripping), getErrorOutput
 ├─ sanitize.ts            # removeNullFields, with verbatim keys
 ├─ tool-schemas.ts        # getToolSchemas: Zod shapes to Standard Schemas with a cached JSON form

@@ -7,7 +7,7 @@ import {
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { subscribeToConfirmations, type ConfirmationMessage } from './host/index.js'
+import { type ConfirmationMessage, subscribeToConfirmations } from './host/confirmations.js'
 import {
     type ConfirmationEvent,
     createToolRegistrar,
@@ -365,6 +365,7 @@ describe.each([
         expect(reported()).toEqual([
             { tool: 'delete-note', kind: 'settled', key: 'delete', outcome },
         ])
+        expect(confirmationEvents.map((event) => event.args)).toEqual([{ id: 'n1' }])
     })
 
     it('reports a question the client cannot ask as unavailable', async () => {
@@ -457,21 +458,32 @@ describe.each([
         ])
     })
 
-    it('goes ahead when the hook or a subscriber throws', async () => {
-        onConfirmation = () => {
-            throw new Error('Logger broke')
-        }
-        const unsubscribe = subscribeToConfirmations(() => {
-            throw new Error('Counter broke')
-        })
+    it.each([
+        [
+            'throws',
+            () => {
+                throw new Error('Broke')
+            },
+        ],
+        ['rejects', async () => Promise.reject(new Error('Broke'))],
+    ])('goes ahead, noting it on stderr, when the hook or a subscriber %s', async (_how, fail) => {
+        onConfirmation = fail
+        const unsubscribe = subscribeToConfirmations(fail)
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
         try {
             const { client } = await connect({ action: 'accept', content: { confirm: true } })
 
             const result = await deleteN1(client)
+            // A rejection is noted once its promise settles.
+            await new Promise((resolve) => setImmediate(resolve))
 
             expect(result.text).toBe('Deleted note n1 with confirmation.')
+            expect(
+                consoleError.mock.calls.map(([line]) => JSON.parse(String(line)).stage).sort(),
+            ).toEqual(['onConfirmation', 'subscriber'])
         } finally {
             unsubscribe()
+            consoleError.mockRestore()
         }
     })
 
@@ -505,5 +517,44 @@ describe.each([
         } finally {
             consoleError.mockRestore()
         }
+    })
+})
+
+// A server that retries a failed run calls execute again with the same request, and a question
+// settled on the first run must not be counted twice.
+describe('confirmation reports across retries', () => {
+    it('reports a question settled on a run that is retried once', async () => {
+        let runs = 0
+        const archiveNote = {
+            name: 'archive-note',
+            description: 'Archives a note.',
+            parameters: {},
+            annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+            async execute(_args, _notes, request?) {
+                await request?.confirm({ key: 'archive', message: 'Archive it?' })
+                runs += 1
+                if (runs === 1) throw new Error('Flaky')
+                return { textContent: 'Archived.' }
+            },
+        } satisfies McpTool<Record<string, never>, Record<string, never>, Notes>
+        const server = new McpServer({ name: 'notes', version: '1.0.0' })
+        createToolRegistrar<Notes>({
+            titlePrefix: 'Notes',
+            createContext: () => ({ remove, getTitle, post, audience: () => audienceSize }),
+            formatError: String,
+            wrapExecute: (_tool, run) => run().catch(() => run()),
+            onConfirmation: recordEvent,
+        })(server, archiveNote)
+        const { client } = buildClient(undefined)
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+        await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+        const result = await client.callTool({ name: 'archive-note', arguments: {} })
+
+        expect(result.content.at(-1)).toEqual({ type: 'text', text: 'Archived.' })
+        expect(runs).toBe(2)
+        expect(reported()).toEqual([
+            { tool: 'archive-note', kind: 'settled', key: 'archive', outcome: 'unavailable' },
+        ])
     })
 })

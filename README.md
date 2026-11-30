@@ -93,7 +93,15 @@ export function getMcpServer({ token }: { token: string }): McpServer {
         // Optional: replaces the default log line, which never includes the arguments.
         onError: ({ tool, error }) => logger.error({ tool: tool.name, error }),
         // Optional: replaces the default log line for each settled question and failed lookup.
-        onConfirmation: ({ tool, kind, key }) => logger.info({ tool: tool.name, kind, key }),
+        // Never log `key` or `args`: a key can be an item's ID, and arguments carry user content.
+        onConfirmation: (event) =>
+            logger.info({
+                tool: event.tool.name,
+                kind: event.kind,
+                ...(event.kind === 'settled'
+                    ? { outcome: event.outcome }
+                    : { subject: event.subject }),
+            }),
     })
     for (const tool of [findNotes]) register(server, tool)
 
@@ -157,12 +165,12 @@ if (given === undefined && (await api.audience(channelId)) >= 10) {
 
 #### Counting confirmations
 
-Each call reports how each of its questions was settled, once per key however often the tool reads it: `confirmed`, `declined`, or `unavailable` for a client that cannot ask. It also reports each lookup that failed, with its `subject`. A question still being asked is reported once its answer arrives.
+Each call reports how each of its questions was settled, once per key however often the tool reads it, retries included: `confirmed`, `declined`, or `unavailable` for a client that cannot ask. It also reports each lookup that failed, every time one does, with its `subject`. A question still being asked is reported once its answer arrives.
 
 - `onConfirmation` hears each event, with the tool and its arguments. The default logs one JSON line with a fixed message, `MCP tool confirmation settled` with `outcome` or `MCP confirmation lookup failed` with `subject` and the error, plus `server` (the `titlePrefix`) and `tool`, and never the arguments, so a log-based metric can count them.
 - Every event is also published on the `CONFIRMATION_CHANNEL` diagnostics channel, whatever `onConfirmation` does, for the host to count (below).
 
-Neither can fail the call: anything they throw is swallowed.
+Neither can fail the call: a throw, or a promise that rejects, is noted on stderr (`MCP confirmation reporting failed`) instead, so a broken counter shows up.
 
 ### Serving skills
 
@@ -283,7 +291,7 @@ async function checkToken(token: string, baseUrl: string): Promise<Response | 'p
 - `getValidationRateLimit`: for a 429, the API rate-limiting the token's user, `{ retryAfterSeconds }` from its `Retry-After` (undefined when it sent none, so the host picks a wait); undefined for anything else. Answer 429 with `Retry-After` rather than letting the request through, where the same limit would refuse it again.
 - `buildBearerChallenge`: `Bearer`, with `error="…"`, `resource_metadata="…"` and `scope="…"` (from `scopes`, space-separated) when given. Pass `error: 'invalid_token'` on a 401 for a token that was sent and refused, `'insufficient_scope'` on a 403, and no `error` when the request carried no token (RFC 6750 §3.1). MCP clients request the challenge's `scope` ahead of the metadata's `scopes_supported`, so pass the resource's scopes to help a client that never reads the metadata.
 - `createTokenVerdictCache`: verdicts keyed by token and base URL, kept for `ttlMs`, the oldest dropped when full.
-- `subscribeToConfirmations`: hears every confirmation the servers in the process settle, and every failed lookup, as a `ConfirmationMessage` carrying only bounded values (`server`, `tool`, and an `outcome` or `subject`), to count them. Every copy of this package publishes on the same channel, so one subscription covers servers built against different versions. It returns a function that stops listening. The listener runs inside the tool call, and anything it throws is swallowed.
+- `subscribeToConfirmations`: hears every confirmation the servers in the process settle, and every failed lookup, as a `ConfirmationMessage` carrying only bounded values (`server`, `tool`, and an `outcome` or `subject`), to count them. Every copy of this package publishes on the same channel, so one subscription covers servers built against different versions. It returns a function that stops listening. The listener runs inside the tool call. A throw, or a promise that rejects, is noted on stderr and never reaches the call.
 
 ```ts
 import { subscribeToConfirmations } from '@todoist/mcp-core/host'
