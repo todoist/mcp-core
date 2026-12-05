@@ -1,5 +1,6 @@
 import type { ContentBlock } from '@modelcontextprotocol/server'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { getErrorOutput, getToolOutput } from './tool-output.js'
 
 describe('getToolOutput', () => {
@@ -62,6 +63,39 @@ describe('getToolOutput', () => {
 
         expect(output.structuredContent).toEqual({
             draft: { manifest: { exitOn: {}, step: null } },
+        })
+    })
+
+    describe('with an output schema', () => {
+        const outputSchema = z.object({ id: z.string(), tag: z.string().optional() })
+
+        it('keeps only the declared fields, in the payload and its JSON copy', () => {
+            const output = getToolOutput(
+                { structuredContent: { id: '1', createdAt: '2026-12-05' } },
+                { outputSchema },
+            )
+
+            expect(output).toEqual({
+                content: [{ type: 'text', text: '{"id":"1"}' }],
+                structuredContent: { id: '1' },
+            })
+        })
+
+        it('strips nulls first, so a null optional field does not stop the narrowing', () => {
+            const output = getToolOutput(
+                { structuredContent: { id: '1', tag: null, createdAt: '2026-12-05' } },
+                { outputSchema },
+            )
+
+            expect(output.structuredContent).toEqual({ id: '1' })
+        })
+
+        it("sends a payload that doesn't match the schema unchanged, for the SDK to report", () => {
+            const structuredContent = { id: 1, createdAt: '2026-12-05' }
+
+            expect(
+                getToolOutput({ structuredContent }, { outputSchema }).structuredContent,
+            ).toEqual(structuredContent)
         })
     })
 

@@ -212,8 +212,9 @@ export function getMcpServer(): McpServer {
 `getToolOutput` turns a `ToolResult` into a `CallToolResult`:
 
 1. Nulls and empty objects are stripped from `structuredContent` (`removeNullFields`). Empty arrays stay. Pass `verbatimKeys` for keys whose nulls mean something, such as a stored JSON Schema.
-2. `content` is, in order: the tool's own `contentItems`, then `structuredContent` as a JSON text block, then `textContent`. A client that reads only a text `content[0]` (the OpenAI Responses API drops `structuredContent`) still gets the payload.
-3. `structuredContentAsText: false` leaves the JSON block out, for deployments whose clients all read `structuredContent`.
+2. Fields the tool's output schema doesn't declare are dropped, when `outputSchema` is given (the registrar always passes it). The advertised schema allows no other properties, and a client that checks the result rejects the whole call over one extra field, such as one an API added to an object the tool returns as is. A payload that doesn't match the schema is sent unchanged, for the SDK to report.
+3. `content` is, in order: the tool's own `contentItems`, then `structuredContent` as a JSON text block, then `textContent`. A client that reads only a text `content[0]` (the OpenAI Responses API drops `structuredContent`) still gets the payload.
+4. `structuredContentAsText: false` leaves the JSON block out, for deployments whose clients all read `structuredContent`.
 
 ### Serving a server from a host
 

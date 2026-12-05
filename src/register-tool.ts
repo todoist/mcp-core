@@ -153,7 +153,7 @@ export function createToolRegistrar<Context>({
                 const run = () => execute(args, createContext(tool, serverContext), request)
                 const result = await (wrapExecute ? wrapExecute(tool, run) : run())
                 if (result.inputRequired) return result.inputRequired
-                return getToolOutput(result, outputOptions)
+                return getToolOutput(result, { ...outputOptions, outputSchema })
             } catch (error) {
                 onError({ tool, args, error })
                 return getErrorOutput(formatError(error))
