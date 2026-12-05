@@ -16,8 +16,9 @@ type StructuredContent = Record<string, unknown>
  * The payload with only the fields `outputSchema` declares. The advertised output schema allows no
  * other properties, and a client that checks the result against it rejects the whole call over a
  * single extra field, such as one an API added to an object the tool hands back as is. Parsing
- * with the same schema drops them. A payload that doesn't match is returned unchanged, so the SDK
- * reports the mismatch as it would have.
+ * with the same schema drops them. It also applies the schema itself, so its `catch`, `default` and
+ * `transform` nodes rewrite values on the way out. A payload that doesn't match is returned
+ * unchanged, so the SDK reports the mismatch as it would have.
  */
 function toDeclaredFields(
     value: StructuredContent,
