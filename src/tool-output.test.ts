@@ -1,5 +1,6 @@
-import type { ContentBlock } from '@modelcontextprotocol/server'
-import { describe, expect, it } from 'vitest'
+import type { ContentBlock, StandardSchemaV1 } from '@modelcontextprotocol/server'
+import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { getErrorOutput, getToolOutput } from './tool-output.js'
 
 describe('getToolOutput', () => {
@@ -62,6 +63,66 @@ describe('getToolOutput', () => {
 
         expect(output.structuredContent).toEqual({
             draft: { manifest: { exitOn: {}, step: null } },
+        })
+    })
+
+    describe('with an output schema', () => {
+        const outputSchema = z.object({ id: z.string(), tag: z.string().optional() })
+
+        it('keeps only the declared fields, in the payload and its JSON copy', () => {
+            const output = getToolOutput(
+                { structuredContent: { id: '1', createdAt: '2026-12-05' } },
+                { outputSchema },
+            )
+
+            expect(output).toEqual({
+                content: [{ type: 'text', text: '{"id":"1"}' }],
+                structuredContent: { id: '1' },
+            })
+        })
+
+        it('strips nulls first, so a null optional field does not stop the narrowing', () => {
+            const output = getToolOutput(
+                { structuredContent: { id: '1', tag: null, createdAt: '2026-12-05' } },
+                { outputSchema },
+            )
+
+            expect(output.structuredContent).toEqual({ id: '1' })
+        })
+
+        it("sends a payload that doesn't match the schema unchanged, for the SDK to report", () => {
+            const structuredContent = { id: 1, createdAt: '2026-12-05' }
+
+            expect(
+                getToolOutput({ structuredContent }, { outputSchema }).structuredContent,
+            ).toEqual(structuredContent)
+        })
+
+        it('sends the payload unchanged when the schema can only check it asynchronously', async () => {
+            // A bare Standard Schema rather than Zod: Zod's own synchronous attempt at an async
+            // refinement leaves a promise of its own behind, which would hide this one.
+            const asyncSchema: StandardSchemaV1<Record<string, unknown>> = {
+                '~standard': {
+                    version: 1,
+                    vendor: 'test',
+                    validate: () => Promise.reject(new Error('lookup failed')),
+                },
+            }
+            const unhandled = vi.fn()
+            process.on('unhandledRejection', unhandled)
+            try {
+                const structuredContent = { id: '1', createdAt: '2026-12-05' }
+
+                expect(
+                    getToolOutput({ structuredContent }, { outputSchema: asyncSchema })
+                        .structuredContent,
+                ).toEqual(structuredContent)
+                // Unhandled rejections are reported once the microtask queue has drained.
+                await new Promise((resolve) => setTimeout(resolve, 0))
+                expect(unhandled).not.toHaveBeenCalled()
+            } finally {
+                process.off('unhandledRejection', unhandled)
+            }
         })
     })
 

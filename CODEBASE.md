@@ -63,7 +63,8 @@ src/
 │                         # reports each settled question and failed lookup), createQuestionContext
 ├─ confirmation-channel.ts # CONFIRMATION_CHANNEL and publishConfirmation (diagnostics_channel)
 ├─ isolate.ts             # runIsolated: run a reporting callback whose failure must not reach the call
-├─ tool-output.ts         # getToolOutput (content order, JSON copy, null stripping), getErrorOutput
+├─ tool-output.ts         # getToolOutput (content order, JSON copy, null stripping, declared
+│                         # fields only), getErrorOutput
 ├─ sanitize.ts            # removeNullFields, with verbatim keys
 ├─ tool-schemas.ts        # getToolSchemas: Zod shapes to Standard Schemas with a cached JSON form
 ├─ annotations.ts         # formatToolTitle, getMcpAnnotations (product title, openWorldHint default)
@@ -100,7 +101,8 @@ Every module has a colocated `<name>.test.ts`.
 schemas once (`getToolSchemas`, cached per tool object across servers), titles it
 (`getMcpAnnotations`) and fills in its MCP Apps `_meta` (`normalizeToolMeta`). On a call, after the
 SDK has validated the arguments: `createContext(tool, serverContext)` builds what `execute`
-receives, `wrapExecute` (if given) runs around it, and `getToolOutput` shapes the result. A throw
+receives, `wrapExecute` (if given) runs around it, and `getToolOutput` shapes the result, keeping
+only the fields the tool's output schema declares. A throw
 goes to `onError` (default: log the tool name and error, never the arguments) and comes back to
 the model as `getErrorOutput(formatError(error))`. Each question the tool's `ToolRequest` settles,
 and each failed lookup for one, goes to `onConfirmation` (default: one fixed JSON line) and is

@@ -150,6 +150,45 @@ describe('createToolRegistrar calls', () => {
 
         expect(result.content).toEqual([{ type: 'text', text: 'Added note n1.' }])
     })
+
+    it("drops fields the output schema doesn't declare, so a validating client accepts the result", async () => {
+        // A whole API object handed back as is: fields the API adds later reach the result.
+        const stored = {
+            note: { id: 'n1', createdAt: '2026-12-05', tags: [{ name: 'home', colour: 'red' }] },
+            revision: 3,
+        }
+        const getNote = {
+            name: 'get-note',
+            description: 'Gets a note.',
+            parameters: {},
+            outputSchema: {
+                note: z.object({ id: z.string(), tags: z.array(z.object({ name: z.string() })) }),
+            },
+            annotations: readOnly,
+            async execute() {
+                return { structuredContent: stored }
+            },
+        } satisfies McpTool<
+            Record<string, never>,
+            {
+                note: z.ZodObject<{
+                    id: z.ZodString
+                    tags: z.ZodArray<z.ZodObject<{ name: z.ZodString }>>
+                }>
+            },
+            Notes
+        >
+        const client = await connect([getNote])
+        // The client checks a result only against an output schema it has listed.
+        await client.listTools()
+
+        const result = await client.callTool({ name: 'get-note', arguments: {} })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: '{"note":{"id":"n1","tags":[{"name":"home"}]}}' }],
+            structuredContent: { note: { id: 'n1', tags: [{ name: 'home' }] } },
+        })
+    })
 })
 
 describe('createToolRegistrar errors', () => {
