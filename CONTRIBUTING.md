@@ -23,7 +23,7 @@ This installs dependencies and registers lefthook git hooks through the `prepare
 ```bash
 npm run build && npm pack
 # in the server's checkout
-npm install --no-save /path/to/doist-mcp-core-0.0.0-development.tgz
+npm install --no-save /path/to/todoist-mcp-core-0.0.0-development.tgz
 npm test
 ```
 

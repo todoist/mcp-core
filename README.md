@@ -381,7 +381,7 @@ expect(request.questions).toEqual([
 
 ## Rules for tools
 
-These hold for every Doist MCP server. Where the core can enforce one, it says how.
+These hold for every Todoist MCP server. Where the core can enforce one, it says how.
 
 - **Output schemas never use `.nullable()`.** Results are stripped of nulls before the SDK validates them, so a nullable field promises a value the tool can never send, and the call fails with "Output validation error" once it is stripped. Declare the field `.optional()` and leave the key out (`foo: value ?? undefined`). `describeOutputSchemaNullability` enforces this.
 - **Annotations describe the tool's worst case.** They are per tool, not per action, so a tool that groups several operations is annotated for the riskiest one. `readOnlyHint: true` only when nothing is persisted and nothing user-visible happens (a file or a shareable link counts). `openWorldHint: true` when the tool reaches anyone outside the user's own account: notifying another person, or producing a public URL. `destructiveHint: true` when it deletes, overwrites, replaces prior state, removes access or is otherwise hard to undo; sending a notification is additive, not destructive. `RequiredToolAnnotations` makes the three hints mandatory.
