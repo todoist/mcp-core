@@ -1,7 +1,7 @@
 {
     "name": "@todoist/mcp-core",
     "version": "0.0.0-development",
-    "description": "Shared core for the Doist MCP servers",
+    "description": "Shared core for the Todoist MCP servers",
     "type": "module",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -39,9 +39,9 @@
     "keywords": [
         "mcp",
         "model-context-protocol",
-        "doist"
+        "todoist"
     ],
-    "author": "Doist",
+    "author": "Todoist",
     "license": "MIT",
     "repository": {
         "type": "git",

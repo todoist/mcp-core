@@ -1,6 +1,6 @@
 # Check: security
 
-Every Doist MCP server runs this code for every tool call, with the user's token in the context it builds. Apply to changes in `src/`.
+Every Todoist MCP server runs this code for every tool call, with the user's token in the context it builds. Apply to changes in `src/`.
 
 ## Report
 
