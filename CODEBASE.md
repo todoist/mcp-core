@@ -6,7 +6,7 @@
 
 ## What this project is
 
-`@todoist/mcp-core` is a **shared TypeScript library** for the Doist MCP servers
+`@todoist/mcp-core` is a **shared TypeScript library** for the Todoist MCP servers
 (`@todoist/mcp`, `@todoist/comms-mcp`, `@todoist/automations-mcp`). It is **not a server**:
 it ships the tool contract, a tool registrar with hooks for what differs per product, the
 wire shaping of tool results, the contract a server offers its host (token validation and the
