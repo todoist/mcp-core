@@ -1,3 +1,5 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills'
 import { createMcpHandler, McpServer, ResourceTemplate } from '@modelcontextprotocol/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CATALOGUE_CACHE_HINT, CATALOGUE_CACHE_HINTS } from './index.js'
@@ -16,17 +18,17 @@ const registerSkills = createSkillsRegistrar(
     { cacheHint: CATALOGUE_CACHE_HINT },
 )
 
-const handlers: { close(): Promise<void> }[] = []
+const closers: { close(): Promise<void> }[] = []
 
 afterEach(async () => {
-    await Promise.all(handlers.splice(0).map((handler) => handler.close()))
+    await Promise.all(closers.splice(0).map((closer) => closer.close()))
 })
 
 /** A server with one of everything a client lists, a resource it reads, and a skill. */
 function buildServer() {
     const server = new McpServer(
         { name: 'notes', version: '1.0.0' },
-        { capabilities: { tools: {} }, cacheHints: CATALOGUE_CACHE_HINTS },
+        { cacheHints: CATALOGUE_CACHE_HINTS },
     )
     server.registerTool('find-notes', { description: 'Finds notes.' }, async () => ({
         content: [{ type: 'text', text: 'none' }],
@@ -47,64 +49,42 @@ function buildServer() {
     return server
 }
 
-/** Sends one 2026-07-28 request, with the envelope these clients put on every request. */
-async function send(method: string, params: { uri?: string } = {}) {
+/** A 2026-07-28 client of an HTTP handler that builds a server per request. */
+async function connect() {
     const handler = createMcpHandler(buildServer)
-    handlers.push(handler)
-    const response = await handler.fetch(
-        new Request('http://localhost/mcp', {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/json',
-                accept: 'application/json, text/event-stream',
-                'mcp-protocol-version': '2026-07-28',
-                'mcp-method': method,
-                ...(params.uri ? { 'mcp-name': params.uri } : {}),
-            },
-            body: JSON.stringify({
-                jsonrpc: '2.0',
-                id: 1,
-                method,
-                params: {
-                    ...params,
-                    _meta: {
-                        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-                        'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0.0' },
-                        'io.modelcontextprotocol/clientCapabilities': {},
-                    },
-                },
-            }),
+    const client = new Client(
+        { name: 'test', version: '1.0.0' },
+        { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+    )
+    closers.push(handler, client)
+    await client.connect(
+        new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+            fetch: (input, init) => handler.fetch(new Request(input, init)),
         }),
     )
-    const text = await response.text()
-    const json = text.startsWith('{')
-        ? text
-        : text
-              .split('\n')
-              .find((line) => line.startsWith('data: '))
-              ?.slice('data: '.length)
-    if (!json) throw new Error(`No message in the response to ${method}`)
-    return JSON.parse(json).result
+    return client
 }
 
 describe('CATALOGUE_CACHE_HINTS', () => {
     it.each([
-        'server/discover',
-        'tools/list',
-        'prompts/list',
-        'resources/list',
-        'resources/templates/list',
-    ])('lets a client keep %s for an hour, to itself', async (method) => {
-        expect(await send(method)).toMatchObject({ ttlMs: 3_600_000, cacheScope: 'private' })
-    })
-
-    it('lets a client keep the skills for an hour too, when the registrar is given the hint', async () => {
-        expect(await send('skills/list')).toMatchObject({ ttlMs: 3_600_000, cacheScope: 'private' })
+        ['server/discover', (client: Client) => client.discover()],
+        ['tools/list', (client: Client) => client.listTools()],
+        ['prompts/list', (client: Client) => client.listPrompts()],
+        ['resources/list', (client: Client) => client.listResources()],
+        ['resources/templates/list', (client: Client) => client.listResourceTemplates()],
+        ['skills/list', (client: Client) => new SkillsClient(client).list()],
+    ])('lets a client keep %s for an hour, to itself', async (_method, request) => {
+        expect(await request(await connect())).toMatchObject({
+            ttlMs: 3_600_000,
+            cacheScope: 'private',
+        })
     })
 
     // A resource can carry the user's data, so a server opts each static one in itself.
     it('leaves what a resource reads uncached', async () => {
-        expect(await send('resources/read', { uri: 'notes://today' })).toMatchObject({
+        const client = await connect()
+
+        expect(await client.readResource({ uri: 'notes://today' })).toMatchObject({
             ttlMs: 0,
             cacheScope: 'private',
         })

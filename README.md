@@ -219,7 +219,15 @@ import type { McpServerOptions } from '@todoist/mcp-core/host'
 export function getMcpServer({ listChanged = true }: McpServerOptions): McpServer {
     return new McpServer(
         { name: 'notes', version: '1.0.0' },
-        { capabilities: { tools: { listChanged } }, cacheHints: CATALOGUE_CACHE_HINTS },
+        {
+            // On each kind of list the server serves: this one has tools, prompts and resources.
+            capabilities: {
+                tools: { listChanged },
+                prompts: { listChanged },
+                resources: { listChanged },
+            },
+            cacheHints: CATALOGUE_CACHE_HINTS,
+        },
     )
 }
 ```
