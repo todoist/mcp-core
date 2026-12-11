@@ -5,6 +5,7 @@ import type { McpServerOptions } from './index.js'
 describe('McpServerOptions', () => {
     it('needs only the token', () => {
         expectTypeOf({ token: 'token' }).toExtend<McpServerOptions>()
+        expectTypeOf<Omit<McpServerOptions, 'token'>>().not.toExtend<McpServerOptions>()
     })
 
     it('lets a host say whether the tool, prompt and resource lists can change', () => {
