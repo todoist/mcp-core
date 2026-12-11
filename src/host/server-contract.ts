@@ -29,4 +29,11 @@ export type McpServerOptions = {
     token: string
     /** The product's API base URL. Production when left out. */
     baseUrl?: string
+    /**
+     * Whether to tell clients that the tool, prompt and resource lists can change. A client told
+     * they can holds a `subscriptions/listen` stream open to hear about it. Pass false unless the
+     * server or its host sends list-changed notifications. Defaults to true, as servers advertised
+     * before this option.
+     */
+    listChanged?: boolean
 }

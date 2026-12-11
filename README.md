@@ -220,8 +220,10 @@ export function getMcpServer(): McpServer {
 
 `@todoist/mcp-core/host` is the contract between a server package and a host that serves several of them, such as todoist-ai-integrations. Every server exports the same two shapes:
 
-- `getMcpServer(options)`, taking `McpServerOptions` (`{ token, baseUrl? }`), or `McpServerOptions & { ... }` when it needs more;
+- `getMcpServer(options)`, taking `McpServerOptions` (`{ token, baseUrl?, listChanged? }`), or `McpServerOptions & { ... }` when it needs more;
 - a `ValidateToken`: `(token, baseUrl?) => Promise<'valid' | 'invalid' | 'forbidden'>`.
+
+`listChanged` says whether the server tells clients its tool, prompt and resource lists can change, and defaults to true. A client told they can holds a `subscriptions/listen` stream open to hear about a change, so a host whose servers never send list-changed notifications passes `listChanged: false`: each listen is then acknowledged with nothing to send and closes at once. A server honours it by setting `listChanged` in its capabilities for each of `tools`, `prompts` and `resources` it serves, skills served by `createSkillsRegistrar` counting as resources: the SDK advertises a change to any list it serves unless told otherwise.
 
 A validator resolves only with a verdict on the token and rejects for anything else, so the host can retry a failure without caching it as a verdict. `validateBearerToken` builds one from a status-only `GET`:
 
