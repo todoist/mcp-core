@@ -34,6 +34,7 @@ The MCP SDK and Zod are peer dependencies, so the server and the core share one 
 | `sanitize`          | `removeNullFields`, `RemoveNullFieldsOptions`                                                                                                                                                                                                                                                                                                          |
 | `tool-schemas`      | `getToolSchemas`, `ToolSchemas`                                                                                                                                                                                                                                                                                                                        |
 | `annotations`       | `getMcpAnnotations`, `formatToolTitle`                                                                                                                                                                                                                                                                                                                 |
+| `cache-hints`       | `CATALOGUE_CACHE_HINT`, `CATALOGUE_CACHE_HINTS`                                                                                                                                                                                                                                                                                                        |
 | `app-meta`          | `normalizeToolMeta`                                                                                                                                                                                                                                                                                                                                    |
 | `host` (subpath)    | `validateBearerToken`, `ValidateBearerTokenOptions`, `TokenValidationError`, `TokenValidationResult`, `ValidateToken`, `McpServerOptions`, `isTransientValidationError`, `getValidationRateLimit`, `ValidationRateLimit`, `buildBearerChallenge`, `createTokenVerdictCache`, `subscribeToConfirmations`, `CONFIRMATION_CHANNEL`, `ConfirmationMessage` |
 | `skills` (subpath)  | `createSkillsRegistrar`, `McpSkill`, `SkillsRegistrarOptions`                                                                                                                                                                                                                                                                                          |
@@ -178,6 +179,7 @@ A skill is a workflow a client loads into the model's context only when a task c
 
 ```ts
 import { McpServer } from '@modelcontextprotocol/server'
+import { CATALOGUE_CACHE_HINT } from '@todoist/mcp-core'
 import { createSkillsRegistrar, type McpSkill } from '@todoist/mcp-core/skills'
 
 const planMyDay: McpSkill = {
@@ -194,9 +196,7 @@ Read today's tasks with **find-tasks**, then propose an order.
 }
 
 // Once per process: the listing's file digests are hashed on first use and kept.
-const registerSkills = createSkillsRegistrar([planMyDay], {
-    cacheHint: { ttlMs: 3_600_000, cacheScope: 'private' },
-})
+const registerSkills = createSkillsRegistrar([planMyDay], { cacheHint: CATALOGUE_CACHE_HINT })
 
 export function getMcpServer(): McpServer {
     const server = new McpServer({ name: 'notes', version: '1.0.0' })
@@ -206,6 +206,33 @@ export function getMcpServer(): McpServer {
 ```
 
 `SKILL.md` starts with YAML frontmatter whose `name` equals the skill's `name` and whose `description` says what it does and when to reach for it: that is all a model sees until it loads the skill. Other files are served next to it under `skill://<name>/`. Skill names must be unique, or `createSkillsRegistrar` throws. Reserve bold for tool names (`**find-tasks**`): `describeServedSkills` checks each bold word against the tools the server advertises, so ordinary emphasis in bold fails it.
+
+### Caching the catalogue
+
+On protocol revision 2026-07-28, a client keeps a server's catalogue (its tool, prompt and resource lists and `server/discover`) for as long as the server says. A server that says nothing sends `ttlMs: 0`, and the client fetches each list again every time it needs one. The catalogue changes only when a new version is deployed, so pass `CATALOGUE_CACHE_HINTS` as `cacheHints`: each client keeps each list for an hour, to itself, since what a server lists can differ between users.
+
+```ts
+import { McpServer } from '@modelcontextprotocol/server'
+import { CATALOGUE_CACHE_HINTS } from '@todoist/mcp-core'
+import type { McpServerOptions } from '@todoist/mcp-core/host'
+
+export function getMcpServer({ listChanged = true }: McpServerOptions): McpServer {
+    return new McpServer(
+        { name: 'notes', version: '1.0.0' },
+        {
+            // On each kind of list the server serves: this one has tools, prompts and resources.
+            capabilities: {
+                tools: { listChanged },
+                prompts: { listChanged },
+                resources: { listChanged },
+            },
+            cacheHints: CATALOGUE_CACHE_HINTS,
+        },
+    )
+}
+```
+
+`resources/read` is left out, since a resource can carry the user's data: give a resource that changes only on deploy its own `cacheHint` when registering it, and pass `CATALOGUE_CACHE_HINT` to `createSkillsRegistrar` for the skills. Clients on earlier revisions never see the hints.
 
 ### The wire shape of a result
 
@@ -220,8 +247,10 @@ export function getMcpServer(): McpServer {
 
 `@todoist/mcp-core/host` is the contract between a server package and a host that serves several of them, such as todoist-ai-integrations. Every server exports the same two shapes:
 
-- `getMcpServer(options)`, taking `McpServerOptions` (`{ token, baseUrl? }`), or `McpServerOptions & { ... }` when it needs more;
+- `getMcpServer(options)`, taking `McpServerOptions` (`{ token, baseUrl?, listChanged? }`), or `McpServerOptions & { ... }` when it needs more;
 - a `ValidateToken`: `(token, baseUrl?) => Promise<'valid' | 'invalid' | 'forbidden'>`.
+
+`listChanged` says whether the server tells clients its tool, prompt and resource lists can change, and defaults to true. A client told they can holds a `subscriptions/listen` stream open to hear about a change, so a host whose servers never send list-changed notifications passes `listChanged: false`: each listen is then acknowledged with nothing to send and closes at once, and a client sees a deploy when its cached catalogue expires (see [Caching the catalogue](#caching-the-catalogue)). A server honours it by setting `listChanged` in its capabilities for each of `tools`, `prompts` and `resources` it serves, skills served by `createSkillsRegistrar` counting as resources: the SDK advertises a change to any list it serves unless told otherwise.
 
 A validator resolves only with a verdict on the token and rejects for anything else, so the host can retry a failure without caching it as a verdict. `validateBearerToken` builds one from a status-only `GET`:
 

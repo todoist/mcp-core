@@ -1,5 +1,6 @@
 export { formatToolTitle, getMcpAnnotations } from './annotations.js'
 export { normalizeToolMeta } from './app-meta.js'
+export { CATALOGUE_CACHE_HINT, CATALOGUE_CACHE_HINTS } from './cache-hints.js'
 export {
     type ConfirmationEvent,
     createToolRegistrar,
