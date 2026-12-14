@@ -63,7 +63,7 @@
         "dist"
     ],
     "devDependencies": {
-        "@modelcontextprotocol/client": "2.4.0",
+        "@modelcontextprotocol/client": "2.5.0",
         "@modelcontextprotocol/server": "2.4.0",
         "@types/node": "25.9.12",
         "conventional-changelog-conventionalcommits": "9.3.1",
