@@ -29,7 +29,10 @@ oxlint + oxfmt · semantic-release.
 │                         # end-of-turn gate) and its tests. Never shipped (not in `files`)
 ├─ .claude/skills/        # Links to .agents/skills/, where Claude Code finds them
 ├─ .claude/settings.json  # End-of-turn gate hooks (.codex/hooks.json for Codex)
+├─ .github/workflows/     # CI (lint, test, release), and publish-mcp-registry.yml: a reusable
+│                         # workflow the MCP servers call to publish their registry listing
 ├─ docs/agents.md         # How the agent tooling fits together
+├─ docs/mcp-registry.md   # Setting up and running the MCP Registry workflow
 ├─ AGENTS.md              # Prescriptive rules (what belongs here, code style, README upkeep)
 ├─ CODEBASE.md            # This file: descriptive map
 ├─ CLAUDE.md              # Imports AGENTS.md for Claude Code; nothing else
@@ -71,6 +74,7 @@ src/
 ├─ app-meta.ts            # normalizeToolMeta: both forms of the MCP Apps UI resource
 ├─ cache-hints.ts         # CATALOGUE_CACHE_HINT(S): how long a 2026-07-28 client keeps the catalogue
 ├─ subpath.test.ts        # Each package.json export resolves to a build matching its barrel
+├─ mcp-registry-workflow.test.ts # Runs publish-mcp-registry.yml's listing, tag and key checks
 ├─ host/                  # ./host subpath: what a server offers the host that serves it
 │  ├─ index.ts            # ./host barrel
 │  ├─ server-contract.ts  # TokenValidationResult, ValidateToken, McpServerOptions (types only)

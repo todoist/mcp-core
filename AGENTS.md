@@ -70,6 +70,8 @@ Fill in [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) a
 
 Code every MCP server needs in the same form, and nothing that names a product. A server's API client, its error formatting, request tagging, instructions and output schemas stay in the server, and reach the core through options and hooks (`createContext`, `formatError`, `wrapExecute`, `onError`). When one server needs different behaviour, add a hook, not a flag naming that server.
 
+The same goes for CI every server runs in the same form: it lives here as a reusable workflow the servers call, such as [`publish-mcp-registry.yml`](.github/workflows/publish-mcp-registry.yml) ([`docs/mcp-registry.md`](docs/mcp-registry.md)). Servers pin it by commit, so a change to it needs a `fix:` or `feat:` title to be released.
+
 The MCP SDK and Zod are peer dependencies, never dependencies. A host such as todoist-ai-integrations unwraps the servers it is handed with `instanceof McpServer`, which fails against a second copy of the SDK; the schema cache reads Zod's Standard Schema internals, which a second copy of Zod would not share. `@modelcontextprotocol/client` and `vitest` are imported only from `./testing` and are not peers at all: a peer of a production dependency is installed in production, so declaring them would put vitest in every server's `npm ci --omit=dev`. `src/package-manifest.test.ts` allows only peers the root entry imports.
 
 ## Code style

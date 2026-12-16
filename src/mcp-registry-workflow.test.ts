@@ -1,0 +1,168 @@
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
+
+// The MCP server repositories call this workflow to publish their MCP Registry listing. These tests
+// run its shell steps the way the runner does, with the step's `env` resolved from the inputs.
+
+type Step = { name?: string; env?: Record<string, string>; run?: string }
+type Workflow = {
+    on: { workflow_call: { inputs: Record<string, { default?: string }> } }
+    jobs: { publish: { steps: Step[] } }
+}
+
+const workflow = parse(
+    readFileSync(
+        resolve(import.meta.dirname, '../.github/workflows/publish-mcp-registry.yml'),
+        'utf8',
+    ),
+) as Workflow
+const { steps } = workflow.jobs.publish
+
+const SET_VERSION = 'Set the listing version from the tag'
+const SIGN_IN = 'Sign in for the listing namespace'
+
+const LISTING = {
+    name: 'com.example/mcp',
+    title: 'Example',
+    description: 'Example MCP server.',
+    version: '0.0.0-development',
+    remotes: [{ type: 'streamable-http', url: 'https://mcp.example.com/mcp' }],
+}
+
+type RunOptions = {
+    inputs?: Record<string, string>
+    secrets?: Record<string, string>
+    files?: Record<string, string>
+}
+
+/** Runs one step in a fresh directory, as `shell: bash` does, and returns its output and the directory. */
+function runStep(name: string, { inputs = {}, secrets = {}, files = {} }: RunOptions = {}) {
+    const step = steps.find((candidate) => candidate.name === name)
+    if (!step?.run) throw new Error(`No step named "${name}" with a script`)
+
+    const values: Record<string, Record<string, string>> = {
+        inputs: {
+            ...Object.fromEntries(
+                Object.entries(workflow.on.workflow_call.inputs).map(([key, input]) => [
+                    key,
+                    input.default ?? '',
+                ]),
+            ),
+            ...inputs,
+        },
+        // An unset secret reaches a workflow as an empty string.
+        secrets,
+    }
+    const env = Object.fromEntries(
+        Object.entries(step.env ?? {}).map(([key, value]) => {
+            const match = /^\$\{\{\s*(inputs|secrets)\.([\w-]+)\s*\}\}$/.exec(value)
+            if (!match) {
+                if (value.includes('${{')) throw new Error(`Unsupported expression: ${value}`)
+                return [key, value]
+            }
+            const [, context = '', field = ''] = match
+            return [key, values[context]?.[field] ?? '']
+        }),
+    )
+
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-registry-'))
+    for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true })
+        writeFileSync(join(dir, path), content)
+        if (path === 'mcp-publisher') chmodSync(join(dir, path), 0o755)
+    }
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, ...env },
+    })
+    return { ...result, dir }
+}
+
+// Records how it was called instead of reaching the registry.
+const FAKE_PUBLISHER = '#!/usr/bin/env bash\necho "$* key=$MCP_PRIVATE_KEY" > publisher-call\n'
+
+describe('publish-mcp-registry workflow', () => {
+    it('publishes the listing as the version the release tag names', () => {
+        const { status, dir } = runStep(SET_VERSION, {
+            inputs: {
+                name: 'com.example/mcp',
+                tag: '@example/mcp-v1.2.3',
+                'tag-prefix': '@example/mcp-v',
+                'server-json': 'apps/mcp/server.json',
+            },
+            files: { 'apps/mcp/server.json': JSON.stringify(LISTING, null, 4) },
+        })
+
+        expect(status).toBe(0)
+        expect(JSON.parse(readFileSync(join(dir, 'apps/mcp/server.json'), 'utf8'))).toEqual({
+            ...LISTING,
+            version: '1.2.3',
+        })
+    })
+
+    it.each([
+        [
+            'a listing with another name',
+            { name: 'com.example/other', tag: 'v1.2.3' },
+            '::error file=server.json::server.json names the listing com.example/mcp, not com.example/other.',
+        ],
+        [
+            'a tag without the prefix',
+            { name: 'com.example/mcp', tag: 'release-1.2.3' },
+            '::error::Tag release-1.2.3 is not v followed by a version.',
+        ],
+        [
+            'a tag that names no version',
+            { name: 'com.example/mcp', tag: 'vnext' },
+            '::error::Tag vnext is not v followed by a version.',
+        ],
+    ])('refuses %s and leaves the listing alone', (_case, inputs, error) => {
+        const listing = JSON.stringify(LISTING, null, 4)
+        const { status, stdout, dir } = runStep(SET_VERSION, {
+            inputs,
+            files: { 'server.json': listing },
+        })
+
+        expect(status).toBe(1)
+        expect(stdout).toContain(error)
+        expect(readFileSync(join(dir, 'server.json'), 'utf8')).toBe(listing)
+    })
+
+    it('signs in for the domain the namespace reverses to', () => {
+        const { status, dir } = runStep(SIGN_IN, {
+            inputs: { name: 'com.example.ai/mcp' },
+            secrets: { MCP_PRIVATE_KEY: 'abc123' },
+            files: { 'mcp-publisher': FAKE_PUBLISHER },
+        })
+
+        expect(status).toBe(0)
+        expect(readFileSync(join(dir, 'publisher-call'), 'utf8')).toBe(
+            'login dns --algorithm ecdsap384 --domain ai.example.com key=abc123\n',
+        )
+    })
+
+    it('stops before signing in when the key is missing', () => {
+        const { status, stdout, dir } = runStep(SIGN_IN, {
+            inputs: { name: 'com.example/mcp' },
+            files: { 'mcp-publisher': FAKE_PUBLISHER },
+        })
+
+        expect(status).toBe(1)
+        expect(stdout).toContain(
+            "::error::MCP_PRIVATE_KEY is empty. Store it in this repository's mcp-registry environment, and call this workflow with secrets: inherit.",
+        )
+        expect(() => readFileSync(join(dir, 'publisher-call'))).toThrow()
+    })
+
+    it('hands the signing key to the sign-in step alone', () => {
+        const readers = steps.filter((step) => JSON.stringify(step).includes('secrets.'))
+
+        expect(readers.map((step) => step.name)).toEqual([SIGN_IN])
+        expect(JSON.stringify(workflow).match(/secrets\./g)).toHaveLength(1)
+    })
+})
