@@ -2,7 +2,7 @@
 
 [`publish-mcp-registry.yml`](../.github/workflows/publish-mcp-registry.yml) is a reusable GitHub Actions workflow that publishes an MCP server's listing, its `server.json`, to the [official MCP Registry](https://registry.modelcontextprotocol.io/). Each server repository calls it when a release ships, so every listing is published the same way.
 
-It reads the listing at a release tag and sets its version to the one the tag names, so the listing always matches the release whatever the file says. It refuses a listing whose name isn't the one the caller expects, downloads `mcp-publisher` and checks its signature, validates the listing, signs in with DNS authentication and publishes. A published version can't be changed or deleted. Publishing it again with the same metadata succeeds and changes nothing, so retries are safe.
+It reads the listing at a release tag, refusing a tag whose commit isn't on `main`, and sets its version to the one the tag names, so the listing always matches the release whatever the file says. It refuses a listing whose name isn't the one the caller expects, downloads `mcp-publisher` and checks its signature, validates the listing, signs in with DNS authentication and publishes. A published version can't be changed or deleted. Publishing it again with the same metadata succeeds and changes nothing, so retries are safe.
 
 ## Set up a server repository
 
@@ -72,7 +72,7 @@ mcp-registry:
 
 - **Pass `MCP_PRIVATE_KEY` by name**, at each level of the call. The calling job can't see the environment, but GitHub hands the environment's value to the job here, which sets `environment: mcp-registry`. Don't use `secrets: inherit`: it would give this workflow every secret the caller has, release bot keys included. If the environment has no key, the sign-in step stops with an error saying so.
 - **Pin a full commit SHA**, with the release as a comment. The workflow runs with the signing key, so a branch or tag that can move would let a later change use it unreviewed. Move the pin by hand to pick up a newer release.
-- The job runs only when the calling workflow runs from `main`, the one branch the environment deploys from.
+- The job runs only when the calling workflow runs from `main`, the one branch the environment deploys from. A run on `main` can still be handed any tag, so the job also checks the tagged commit is on `main`: a tag pushed on an unmerged commit would otherwise publish a listing nobody reviewed. The check reads the repository through the GitHub API, so the calling job needs `contents: read`.
 
 ## Publish by hand
 
