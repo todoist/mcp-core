@@ -408,6 +408,10 @@ expect(request.questions).toEqual([
 ])
 ```
 
+## Publishing to the MCP Registry
+
+Alongside the package, this repository holds a reusable GitHub Actions workflow that publishes a server's `server.json` listing to the [official MCP Registry](https://registry.modelcontextprotocol.io/) from a release tag. Servers call it from their release workflow, pinned to a commit. Setup, inputs, retries and key rotation are in [`docs/mcp-registry.md`](docs/mcp-registry.md).
+
 ## Rules for tools
 
 These hold for every Todoist MCP server. Where the core can enforce one, it says how.

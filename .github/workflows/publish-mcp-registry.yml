@@ -1,0 +1,132 @@
+# Publishes an MCP server's listing to the official MCP Registry from one of its release tags.
+# Each server repository calls this from its own workflows; see docs/mcp-registry.md.
+name: Publish to MCP Registry
+
+on:
+    workflow_call:
+        inputs:
+            name:
+                description: >-
+                    The listing's registry name, such as com.example/mcp. The listing must carry
+                    it, and the sign-in proves the domain its namespace reverses to (example.com).
+                required: true
+                type: string
+            tag:
+                description: >-
+                    The release tag to publish. The listing is read at this tag, and published as
+                    the version that follows tag-prefix.
+                required: true
+                type: string
+            tag-prefix:
+                description: What comes before the version in the release tags.
+                default: v
+                type: string
+            server-json:
+                description: The listing's path in the calling repository.
+                default: server.json
+                type: string
+        secrets:
+            MCP_PRIVATE_KEY:
+                description: >-
+                    The signing key, kept in the calling repository's mcp-registry environment.
+                    Pass it by name: secrets: inherit would hand this workflow every secret the
+                    caller has.
+                required: true
+
+permissions:
+    contents: read
+
+jobs:
+    publish:
+        name: Publish
+        # The calling repository's mcp-registry environment holds the signing key and deploys only
+        # from main.
+        if: github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        environment: mcp-registry
+        concurrency:
+            group: mcp-registry-${{ inputs.name }}
+            cancel-in-progress: false
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: refs/tags/${{ inputs.tag }}
+                  persist-credentials: false
+                  sparse-checkout: /${{ inputs.server-json }}
+                  sparse-checkout-cone-mode: false
+
+            # Published versions can't be deleted, and the key can publish any name in the
+            # namespace, so a listing under the wrong name would stay public for good.
+            - name: Set the listing version from the tag
+              env:
+                  NAME: ${{ inputs.name }}
+                  TAG: ${{ inputs.tag }}
+                  TAG_PREFIX: ${{ inputs.tag-prefix }}
+                  SERVER_JSON: ${{ inputs.server-json }}
+              run: |
+                  version="${TAG#"$TAG_PREFIX"}"
+                  if [[ "$TAG" != "$TAG_PREFIX"* || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+                      echo "::error::Tag $TAG is not $TAG_PREFIX followed by a version. Pass a release tag, and tag-prefix if the release tags start with something else."
+                      exit 1
+                  fi
+
+                  listing_name="$(jq -r .name "$SERVER_JSON")"
+                  if [ "$listing_name" != "$NAME" ]; then
+                      echo "::error file=$SERVER_JSON::$SERVER_JSON names the listing $listing_name, not $NAME. A published listing can't be deleted, so fix whichever is wrong before publishing."
+                      exit 1
+                  fi
+
+                  listing="$(mktemp)"
+                  jq --arg version "$version" '.version = $version' "$SERVER_JSON" > "$listing"
+                  mv "$listing" "$SERVER_JSON"
+
+            - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+            - name: Download and verify mcp-publisher
+              env:
+                  MCP_PUBLISHER_VERSION: v1.8.33
+              run: |
+                  archive=mcp-publisher_linux_amd64.tar.gz
+                  base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+                  curl -fsSLO "$base_url/$archive"
+                  curl -fsSLO "$base_url/$archive.sigstore.json"
+                  cosign verify-blob \
+                    --bundle "$archive.sigstore.json" \
+                    --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+                    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                    "$archive"
+                  tar xzf "$archive" mcp-publisher
+
+            - name: Validate the listing
+              env:
+                  SERVER_JSON: ${{ inputs.server-json }}
+              run: ./mcp-publisher validate "$SERVER_JSON"
+
+            # DNS authentication proves a domain, and the registry grants it the namespace that is
+            # the domain reversed: com.example/mcp needs example.com.
+            - name: Sign in for the listing namespace
+              env:
+                  NAME: ${{ inputs.name }}
+                  MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
+              run: |
+                  if [ -z "$MCP_PRIVATE_KEY" ]; then
+                      echo "::error::MCP_PRIVATE_KEY is empty. Store it in this repository's mcp-registry environment, and pass it to this workflow by name."
+                      exit 1
+                  fi
+
+                  IFS=. read -ra labels <<< "${NAME%%/*}"
+                  domain=""
+                  for label in "${labels[@]}"; do
+                      domain="${label}${domain:+.$domain}"
+                  done
+
+                  ./mcp-publisher login dns --algorithm ecdsap384 --domain "$domain"
+
+            - name: Publish
+              env:
+                  SERVER_JSON: ${{ inputs.server-json }}
+              run: ./mcp-publisher publish --skip-existing "$SERVER_JSON"
