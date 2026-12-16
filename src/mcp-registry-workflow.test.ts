@@ -22,6 +22,7 @@ const workflow = parse(
 ) as Workflow
 const { steps } = workflow.jobs.publish
 
+const CHECK_TAG = 'Check the tag is on main'
 const SET_VERSION = 'Set the listing version from the tag'
 const SIGN_IN = 'Sign in for the listing namespace'
 
@@ -65,10 +66,11 @@ function runStep(name: string, { inputs = {}, secrets = {}, files = {} }: RunOpt
         },
         // An unset secret reaches a workflow as an empty string.
         secrets,
+        github: { token: 'gh-token' },
     }
     const env = Object.fromEntries(
         Object.entries(step.env ?? {}).map(([key, value]) => {
-            const match = /^\$\{\{\s*(inputs|secrets)\.([\w-]+)\s*\}\}$/.exec(value)
+            const match = /^\$\{\{\s*(inputs|secrets|github)\.([\w-]+)\s*\}\}$/.exec(value)
             if (!match) {
                 if (value.includes('${{')) throw new Error(`Unsupported expression: ${value}`)
                 return [key, value]
@@ -83,12 +85,18 @@ function runStep(name: string, { inputs = {}, secrets = {}, files = {} }: RunOpt
     for (const [path, content] of Object.entries(files)) {
         mkdirSync(dirname(join(dir, path)), { recursive: true })
         writeFileSync(join(dir, path), content)
-        if (path === 'mcp-publisher') chmodSync(join(dir, path), 0o755)
+        if (content.startsWith('#!')) chmodSync(join(dir, path), 0o755)
     }
+    // Fake commands written to the directory come first on PATH. GITHUB_REPOSITORY is set on every
+    // runner.
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
         cwd: dir,
         encoding: 'utf8',
-        env: { PATH: process.env.PATH, ...env },
+        env: {
+            PATH: `${dir}:${process.env.PATH}`,
+            GITHUB_REPOSITORY: 'example/mcp-server',
+            ...env,
+        },
     })
     return { ...result, dir }
 }
@@ -96,7 +104,45 @@ function runStep(name: string, { inputs = {}, secrets = {}, files = {} }: RunOpt
 // Records how it was called instead of reaching the registry.
 const FAKE_PUBLISHER = '#!/usr/bin/env bash\necho "$* key=$MCP_PRIVATE_KEY" > publisher-call\n'
 
+// The checkout leaves the tagged commit at HEAD.
+const FAKE_GIT = '#!/usr/bin/env bash\necho 0a1b2c3d\n'
+// Records the API call and answers with the compare status the test wrote.
+const FAKE_GH = '#!/usr/bin/env bash\necho "$* token=$GH_TOKEN" > gh-call\ncat compare-status\n'
+
 describe('publish-mcp-registry workflow', () => {
+    // GitHub's compare status says where main stands relative to the tagged commit.
+    it.each([['identical'], ['ahead']])(
+        'accepts a tag whose commit is on main (main is %s)',
+        (compareStatus) => {
+            const { status, dir } = runStep(CHECK_TAG, {
+                inputs: { tag: 'v1.2.3' },
+                files: { git: FAKE_GIT, gh: FAKE_GH, 'compare-status': compareStatus },
+            })
+
+            expect(status).toBe(0)
+            expect(readFileSync(join(dir, 'gh-call'), 'utf8')).toBe(
+                'api repos/example/mcp-server/compare/0a1b2c3d...main --jq .status token=gh-token\n',
+            )
+        },
+    )
+
+    // The run is on main, but the tag can point at a commit nobody merged, with a listing nobody
+    // reviewed.
+    it.each([['behind'], ['diverged']])(
+        'refuses a tag whose commit is not on main (main is %s)',
+        (compareStatus) => {
+            const { status, stdout } = runStep(CHECK_TAG, {
+                inputs: { tag: 'v1.2.3' },
+                files: { git: FAKE_GIT, gh: FAKE_GH, 'compare-status': compareStatus },
+            })
+
+            expect(status).toBe(1)
+            expect(stdout).toContain(
+                '::error::Tag v1.2.3 points at 0a1b2c3d, which is not on main. Only a release tagged on main can be published.',
+            )
+        },
+    )
+
     it.runIf(HAS_JQ)('publishes the listing as the version the release tag names', () => {
         const { status, dir } = runStep(SET_VERSION, {
             inputs: {
