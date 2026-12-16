@@ -25,6 +25,13 @@ on:
                 description: The listing's path in the calling repository.
                 default: server.json
                 type: string
+        secrets:
+            MCP_PRIVATE_KEY:
+                description: >-
+                    The signing key, kept in the calling repository's mcp-registry environment.
+                    Pass it by name: secrets: inherit would hand this workflow every secret the
+                    caller has.
+                required: true
 
 permissions:
     contents: read
@@ -107,7 +114,7 @@ jobs:
                   MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
               run: |
                   if [ -z "$MCP_PRIVATE_KEY" ]; then
-                      echo "::error::MCP_PRIVATE_KEY is empty. Store it in this repository's mcp-registry environment, and call this workflow with secrets: inherit."
+                      echo "::error::MCP_PRIVATE_KEY is empty. Store it in this repository's mcp-registry environment, and pass it to this workflow by name."
                       exit 1
                   fi
 

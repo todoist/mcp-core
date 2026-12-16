@@ -154,7 +154,7 @@ describe('publish-mcp-registry workflow', () => {
 
         expect(status).toBe(1)
         expect(stdout).toContain(
-            "::error::MCP_PRIVATE_KEY is empty. Store it in this repository's mcp-registry environment, and call this workflow with secrets: inherit.",
+            "::error::MCP_PRIVATE_KEY is empty. Store it in this repository's mcp-registry environment, and pass it to this workflow by name.",
         )
         expect(() => readFileSync(join(dir, 'publisher-call'))).toThrow()
     })

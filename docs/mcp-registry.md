@@ -23,6 +23,9 @@ on:
             tag:
                 required: true
                 type: string
+        secrets:
+            MCP_PRIVATE_KEY:
+                required: true
     workflow_dispatch:
         inputs:
             tag:
@@ -40,7 +43,8 @@ jobs:
         with:
             name: com.example/mcp
             tag: ${{ inputs.tag }}
-        secrets: inherit
+        secrets:
+            MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
 ```
 
 In the release workflow, have the release job output the tag it pushed (empty when nothing was released), then:
@@ -55,7 +59,8 @@ mcp-registry:
     uses: ./.github/workflows/publish-mcp-registry.yml
     with:
         tag: ${{ needs.release.outputs.tag }}
-    secrets: inherit
+    secrets:
+        MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
 ```
 
 | Input         | Default       | Meaning                                                                                                                                                     |
@@ -65,7 +70,7 @@ mcp-registry:
 | `tag-prefix`  | `v`           | What comes before the version in the release tags, such as `@example/mcp-v` in a monorepo.                                                                  |
 | `server-json` | `server.json` | The listing's path, such as `apps/mcp/server.json` in a monorepo.                                                                                           |
 
-- **`secrets: inherit`** is what gives the job the `mcp-registry` environment's key. Without it the key is empty, and the sign-in step stops with an error saying so.
+- **Pass `MCP_PRIVATE_KEY` by name**, at each level of the call. The calling job can't see the environment, but GitHub hands the environment's value to the job here, which sets `environment: mcp-registry`. Don't use `secrets: inherit`: it would give this workflow every secret the caller has, release bot keys included. If the environment has no key, the sign-in step stops with an error saying so.
 - **Pin a full commit SHA**, with the release as a comment. The workflow runs with the signing key, so a branch or tag that can move would let a later change use it unreviewed. Move the pin by hand to pick up a newer release.
 - The job runs only when the calling workflow runs from `main`, the one branch the environment deploys from.
 
