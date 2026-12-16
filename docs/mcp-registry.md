@@ -12,7 +12,7 @@ It reads the listing at a release tag and sets its version to the one the tag na
 
 ### Calling the workflow
 
-The server repository keeps a small workflow of its own. The release workflow calls it after a release, and it can be run by hand to retry:
+The server repository keeps a small workflow of its own at `.github/workflows/publish-mcp-registry.yml`, the path the release workflow below calls. The release workflow calls it after a release, and it can be run by hand to retry:
 
 ```yaml
 name: Publish to MCP Registry

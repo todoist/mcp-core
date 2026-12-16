@@ -1,14 +1,14 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
 // The MCP server repositories call this workflow to publish their MCP Registry listing. These tests
 // run its shell steps the way the runner does, with the step's `env` resolved from the inputs.
 
-type Step = { name?: string; env?: Record<string, string>; run?: string }
+type Step = { name?: string; uses?: string; env?: Record<string, string>; run?: string }
 type Workflow = {
     on: { workflow_call: { inputs: Record<string, { default?: string }> } }
     jobs: { publish: { steps: Step[] } }
@@ -24,6 +24,15 @@ const { steps } = workflow.jobs.publish
 
 const SET_VERSION = 'Set the listing version from the tag'
 const SIGN_IN = 'Sign in for the listing namespace'
+
+// The version step runs jq, which GitHub's Ubuntu runners have, so CI always runs its tests. They
+// skip on a machine without jq rather than fail as if the workflow were broken.
+const HAS_JQ = spawnSync('jq', ['--version']).status === 0
+
+const dirs: string[] = []
+afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 const LISTING = {
     name: 'com.example/mcp',
@@ -70,6 +79,7 @@ function runStep(name: string, { inputs = {}, secrets = {}, files = {} }: RunOpt
     )
 
     const dir = mkdtempSync(join(tmpdir(), 'mcp-registry-'))
+    dirs.push(dir)
     for (const [path, content] of Object.entries(files)) {
         mkdirSync(dirname(join(dir, path)), { recursive: true })
         writeFileSync(join(dir, path), content)
@@ -87,7 +97,7 @@ function runStep(name: string, { inputs = {}, secrets = {}, files = {} }: RunOpt
 const FAKE_PUBLISHER = '#!/usr/bin/env bash\necho "$* key=$MCP_PRIVATE_KEY" > publisher-call\n'
 
 describe('publish-mcp-registry workflow', () => {
-    it('publishes the listing as the version the release tag names', () => {
+    it.runIf(HAS_JQ)('publishes the listing as the version the release tag names', () => {
         const { status, dir } = runStep(SET_VERSION, {
             inputs: {
                 name: 'com.example/mcp',
@@ -105,7 +115,7 @@ describe('publish-mcp-registry workflow', () => {
         })
     })
 
-    it.each([
+    it.runIf(HAS_JQ).each([
         [
             'a listing with another name',
             { name: 'com.example/other', tag: 'v1.2.3' },
@@ -131,6 +141,21 @@ describe('publish-mcp-registry workflow', () => {
         expect(status).toBe(1)
         expect(stdout).toContain(error)
         expect(readFileSync(join(dir, 'server.json'), 'utf8')).toBe(listing)
+    })
+
+    it.each([
+        ['Validate the listing', 'validate apps/mcp/server.json'],
+        // Retrying a release that was already published must succeed.
+        ['Publish', 'publish --skip-existing apps/mcp/server.json'],
+    ])('%s runs mcp-publisher on the listing the caller named, without the key', (name, call) => {
+        const { status, dir } = runStep(name, {
+            inputs: { 'server-json': 'apps/mcp/server.json' },
+            secrets: { MCP_PRIVATE_KEY: 'abc123' },
+            files: { 'mcp-publisher': FAKE_PUBLISHER },
+        })
+
+        expect(status).toBe(0)
+        expect(readFileSync(join(dir, 'publisher-call'), 'utf8')).toBe(`${call} key=\n`)
     })
 
     it('signs in for the domain the namespace reverses to', () => {
@@ -160,9 +185,15 @@ describe('publish-mcp-registry workflow', () => {
     })
 
     it('hands the signing key to the sign-in step alone', () => {
-        const readers = steps.filter((step) => JSON.stringify(step).includes('secrets.'))
+        const job = workflow.jobs.publish
+        const outsideSteps = { ...workflow, jobs: { publish: { ...job, steps: [] } } }
+        const readers = [
+            ...(JSON.stringify(outsideSteps).includes('secrets.') ? ['the workflow or job'] : []),
+            ...steps
+                .filter((step) => JSON.stringify(step).includes('secrets.'))
+                .map((step) => step.name ?? step.uses),
+        ]
 
-        expect(readers.map((step) => step.name)).toEqual([SIGN_IN])
-        expect(JSON.stringify(workflow).match(/secrets\./g)).toHaveLength(1)
+        expect(readers).toEqual([SIGN_IN])
     })
 })
