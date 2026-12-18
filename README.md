@@ -93,6 +93,11 @@ export function getMcpServer({ token }: { token: string }): McpServer {
         wrapExecute: (tool, run) => withRetry(run),
         // Optional: replaces the default log line, which never includes the arguments.
         onError: ({ tool, error }) => logger.error({ tool: tool.name, error }),
+        // Optional: `_meta` for the error result, so a host can count kinds of failure apart.
+        errorMeta: (error) =>
+            error instanceof RateLimitError
+                ? { 'com.example/error-kind': 'rate_limited' }
+                : undefined,
         // Optional: replaces the default log line for each settled question and failed lookup.
         // Never log `key` or `args`: a key can be an item's ID, and arguments carry user content.
         onConfirmation: (event) =>
@@ -117,7 +122,7 @@ For each tool this:
 - fills in both forms of an MCP Apps UI resource (`_meta.ui.resourceUri` and `_meta['ui/resourceUri']`) when the tool sets one;
 - passes `execute` a `ToolRequest` as its third argument, below;
 - shapes every result with `getToolOutput`, below, except a question for the user (`inputRequired`), which goes out as is;
-- catches anything `execute` throws, passes it to `onError`, and returns `formatError`'s text to the model as an `isError` result;
+- catches anything `execute` throws, passes it to `onError`, and returns `formatError`'s text to the model as an `isError` result, with the vendor-prefixed keys of `errorMeta`'s object, such as `com.example/kind`, as its `_meta` (none whose prefix has a `modelcontextprotocol` or `mcp` label, which is stricter than MCP's own reservation; clients receive it too, so keep it to a classification, never IDs, arguments or error text);
 - reports how each question the tool asked was settled, and each lookup for its wording that failed, to `onConfirmation` and to the host (below).
 
 `createContext` receives the tool and the SDK's `ServerContext`, so a long-running tool can read `serverContext.mcpReq.signal` or send progress notifications.

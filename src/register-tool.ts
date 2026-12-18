@@ -54,6 +54,15 @@ export type ToolRegistrarOptions<Context> = ToolOutputOptions & {
      */
     onError?: (failure: ToolFailure<Context>) => void
     /**
+     * Adds `_meta` to the error result a thrown error becomes, so a host can tell kinds of failure
+     * apart without reading the text, such as a rate limit from a broken call. Clients receive it
+     * with the result, so return a bounded classification, never IDs, arguments or error text.
+     * Only vendor-prefixed keys such as `com.example/kind` are sent, and none whose prefix has a
+     * `modelcontextprotocol` or `mcp` label: MCP reserves the rest. Return undefined to send none. A throw is noted on stderr, and the error result goes out without
+     * `_meta`.
+     */
+    errorMeta?: (error: unknown) => Record<string, unknown> | undefined
+    /**
      * Called when a question a tool asked is settled (confirmed, declined, or unavailable because
      * the client cannot ask) and when a lookup made only to word one fails. The default logs one
      * JSON line with a fixed message per event, never the arguments, so a log-based metric can
@@ -95,6 +104,72 @@ function logConfirmation(
 }
 
 /**
+ * Whether `key` is a vendor's own `_meta` key, such as `com.example/kind`. MCP reserves unprefixed
+ * keys and some prefixes, and the SDK validates some of them, so a reserved key with the wrong
+ * value would replace the error result. This refuses any prefix with a `modelcontextprotocol` or
+ * `mcp` label, wherever it sits: stricter than MCP, which reserves only some positions, so no
+ * reserved key gets through.
+ */
+function isVendorKey(key: string): boolean {
+    const slash = key.indexOf('/')
+    if (slash <= 0 || slash === key.length - 1) return false
+    const labels = key.slice(0, slash).split('.')
+    return labels.every(
+        (label) =>
+            /^[a-z](?:[a-z0-9-]*[a-z0-9])?$/i.test(label) &&
+            !/^(?:modelcontextprotocol|mcp)$/i.test(label),
+    )
+}
+
+/**
+ * The vendor keys of what `errorMeta` returned, copied through JSON, or undefined when none are
+ * left. Copying reads every getter and refuses values the wire can't carry, such as a BigInt,
+ * here rather than in the SDK, where either would replace the error result. Its failure never
+ * reaches the call.
+ */
+function readErrorMeta(
+    errorMeta: (error: unknown) => Record<string, unknown> | undefined,
+    error: unknown,
+): Record<string, unknown> | undefined {
+    try {
+        const meta: unknown = errorMeta(error)
+        if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined
+        // Keys are picked before any value is read, so a dropped key's value can't fail the rest.
+        const kept = Object.keys(meta).filter(isVendorKey)
+        if (kept.length === 0) return undefined
+        const record = meta as Record<string, unknown>
+        const copy = JSON.parse(
+            JSON.stringify(Object.fromEntries(kept.map((key) => [key, record[key]]))),
+        ) as Record<string, unknown>
+        return Object.keys(copy).length > 0 ? copy : undefined
+    } catch (failure) {
+        noteErrorMetaFailure(failure)
+        return undefined
+    }
+}
+
+/** Best effort: nothing here may replace the error result, not even a failing stderr. */
+function noteErrorMetaFailure(failure: unknown): void {
+    try {
+        let detail: string | undefined
+        try {
+            detail = describeError(failure)
+        } catch {
+            // Some thrown values can't be turned into text; the note goes without it.
+        }
+        console.error(
+            JSON.stringify({
+                level: 'warn',
+                message: 'MCP error metadata failed',
+                ...(detail === undefined ? {} : { error: detail }),
+            }),
+        )
+    } catch {
+        // The error result goes out as it was.
+    }
+}
+
+/**
  * Returns a function that registers tools on an MCP server with the shared behaviour: cached
  * JSON schemas, annotations with a product title, MCP Apps `_meta` filled in for both kinds of
  * host, results shaped by `getToolOutput`, and a thrown error returned to the model as an
@@ -109,6 +184,7 @@ export function createToolRegistrar<Context>({
     wrapExecute,
     onError = logToolFailure,
     onConfirmation = (event) => logConfirmation(titlePrefix, event),
+    errorMeta,
     ...outputOptions
 }: ToolRegistrarOptions<Context>): RegisterTool<Context> {
     return (server, tool) => {
@@ -156,7 +232,9 @@ export function createToolRegistrar<Context>({
                 return getToolOutput(result, { ...outputOptions, outputSchema })
             } catch (error) {
                 onError({ tool, args, error })
-                return getErrorOutput(formatError(error))
+                const result = getErrorOutput(formatError(error))
+                const meta = errorMeta && readErrorMeta(errorMeta, error)
+                return meta ? { ...result, _meta: meta } : result
             }
         }
 

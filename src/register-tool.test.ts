@@ -226,4 +226,208 @@ describe('createToolRegistrar errors', () => {
         })
         expect(consoleError).not.toHaveBeenCalled()
     })
+
+    it('sends what errorMeta returns for the thrown error as the error result’s _meta', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const errorMeta = vi.fn(() => ({ 'com.example/error-kind': 'rate_limited' }))
+        const client = await connect([addNote], { createContext: failing, errorMeta })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+            _meta: { 'com.example/error-kind': 'rate_limited' },
+        })
+        expect(errorMeta).toHaveBeenCalledWith(failure)
+    })
+
+    it.each([
+        ['nothing', undefined],
+        ['an empty object', {}],
+        ['only values JSON leaves out', { 'com.example/kind': undefined }],
+        ['an array', ['com.example/kind'] as unknown as Record<string, unknown>],
+        ['a string', 'rate_limited' as unknown as Record<string, unknown>],
+    ])('sends no _meta, and notes nothing, when errorMeta returns %s', async (_, meta) => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => meta,
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        [
+            'has a getter that throws',
+            () => ({
+                get 'com.example/kind'(): string {
+                    throw new Error('unreadable')
+                },
+            }),
+        ],
+        ['holds a value JSON cannot carry', () => ({ 'com.example/kind': 429n })],
+    ])('sends no _meta when what errorMeta returns %s, and notes it', async (_, errorMeta) => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta,
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).toHaveBeenCalledWith(
+            expect.stringContaining('"message":"MCP error metadata failed"'),
+        )
+    })
+
+    it('sends no _meta, and notes nothing, when every key errorMeta returns is reserved', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => ({ progressToken: null, 'io.modelcontextprotocol/related-task': 'x' }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).not.toHaveBeenCalled()
+    })
+
+    it('sends only vendor-prefixed keys, since MCP reserves the rest', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => ({
+                progressToken: null,
+                'io.modelcontextprotocol/related-task': 'nope',
+                'tools.mcp.dev/kind': 'nope',
+                'com.example/error-kind': 'rate_limited',
+            }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+            _meta: { 'com.example/error-kind': 'rate_limited' },
+        })
+    })
+
+    it('keeps the vendor keys when a dropped key holds a value JSON cannot carry', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => ({ progressToken: 429n, 'com.example/error-kind': 'rate_limited' }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result._meta).toEqual({ 'com.example/error-kind': 'rate_limited' })
+    })
+
+    it('keeps the vendor keys when a dropped key has a getter that throws', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => ({
+                get progressToken(): string {
+                    throw new Error('unreadable')
+                },
+                'com.example/error-kind': 'rate_limited',
+            }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+            _meta: { 'com.example/error-kind': 'rate_limited' },
+        })
+        expect(consoleError).not.toHaveBeenCalled()
+    })
+
+    it('still returns the error result when noting a failure of errorMeta throws too', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {
+            throw new Error('stderr closed')
+        })
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => {
+                throw new Error('classifier broke')
+            },
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+    })
+
+    it('still returns the error result when errorMeta throws something that cannot be described', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => {
+                throw Object.create(null)
+            },
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).toHaveBeenCalledWith(
+            JSON.stringify({ level: 'warn', message: 'MCP error metadata failed' }),
+        )
+    })
+
+    it('still returns the error result when errorMeta throws, and notes the failure', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => {
+                throw new Error('classifier broke')
+            },
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).toHaveBeenCalledWith(
+            JSON.stringify({
+                level: 'warn',
+                message: 'MCP error metadata failed',
+                error: 'classifier broke',
+            }),
+        )
+    })
 })
