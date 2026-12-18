@@ -245,10 +245,12 @@ describe('createToolRegistrar errors', () => {
     it.each([
         ['nothing', undefined],
         ['an empty object', {}],
-    ])('sends no _meta when errorMeta returns %s', async (_, meta) => {
-        vi.spyOn(console, 'error').mockImplementation(() => {})
+        ['only values JSON leaves out', { 'com.example/kind': undefined }],
+    ])('sends no _meta, and notes nothing, when errorMeta returns %s', async (_, meta) => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
         const client = await connect([addNote], {
             createContext: failing,
+            onError: () => {},
             errorMeta: () => meta,
         })
 
@@ -258,6 +260,7 @@ describe('createToolRegistrar errors', () => {
             content: [{ type: 'text', text: 'Failed: quota reached' }],
             isError: true,
         })
+        expect(consoleError).not.toHaveBeenCalled()
     })
 
     it.each([
