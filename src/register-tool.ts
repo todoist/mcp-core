@@ -54,6 +54,14 @@ export type ToolRegistrarOptions<Context> = ToolOutputOptions & {
      */
     onError?: (failure: ToolFailure<Context>) => void
     /**
+     * Adds `_meta` to the error result a thrown error becomes, so a host can tell kinds of failure
+     * apart without reading the text, such as a rate limit from a broken call. Clients receive it
+     * with the result, so return a bounded classification, never IDs, arguments or error text.
+     * Return undefined to send none. A throw is noted on stderr, and the error result goes out
+     * without `_meta`.
+     */
+    errorMeta?: (error: unknown) => Record<string, unknown> | undefined
+    /**
      * Called when a question a tool asked is settled (confirmed, declined, or unavailable because
      * the client cannot ask) and when a lookup made only to word one fails. The default logs one
      * JSON line with a fixed message per event, never the arguments, so a log-based metric can
@@ -94,6 +102,31 @@ function logConfirmation(
     console.error(JSON.stringify(line))
 }
 
+/** What `errorMeta` returned, when it is a non-empty object. Its failure never reaches the call. */
+function readErrorMeta(
+    errorMeta: (error: unknown) => Record<string, unknown> | undefined,
+    error: unknown,
+): Record<string, unknown> | undefined {
+    try {
+        const meta = errorMeta(error)
+        const usable =
+            typeof meta === 'object' &&
+            meta !== null &&
+            !Array.isArray(meta) &&
+            Object.keys(meta).length > 0
+        return usable ? meta : undefined
+    } catch (failure) {
+        console.error(
+            JSON.stringify({
+                level: 'warn',
+                message: 'MCP error metadata failed',
+                error: describeError(failure),
+            }),
+        )
+        return undefined
+    }
+}
+
 /**
  * Returns a function that registers tools on an MCP server with the shared behaviour: cached
  * JSON schemas, annotations with a product title, MCP Apps `_meta` filled in for both kinds of
@@ -109,6 +142,7 @@ export function createToolRegistrar<Context>({
     wrapExecute,
     onError = logToolFailure,
     onConfirmation = (event) => logConfirmation(titlePrefix, event),
+    errorMeta,
     ...outputOptions
 }: ToolRegistrarOptions<Context>): RegisterTool<Context> {
     return (server, tool) => {
@@ -156,7 +190,9 @@ export function createToolRegistrar<Context>({
                 return getToolOutput(result, { ...outputOptions, outputSchema })
             } catch (error) {
                 onError({ tool, args, error })
-                return getErrorOutput(formatError(error))
+                const result = getErrorOutput(formatError(error))
+                const meta = errorMeta && readErrorMeta(errorMeta, error)
+                return meta ? { ...result, _meta: meta } : result
             }
         }
 

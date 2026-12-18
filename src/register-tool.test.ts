@@ -226,4 +226,61 @@ describe('createToolRegistrar errors', () => {
         })
         expect(consoleError).not.toHaveBeenCalled()
     })
+
+    it('sends what errorMeta returns for the thrown error as the error result’s _meta', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const errorMeta = vi.fn(() => ({ 'com.example/error-kind': 'rate_limited' }))
+        const client = await connect([addNote], { createContext: failing, errorMeta })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+            _meta: { 'com.example/error-kind': 'rate_limited' },
+        })
+        expect(errorMeta).toHaveBeenCalledWith(failure)
+    })
+
+    it.each([
+        ['nothing', undefined],
+        ['an empty object', {}],
+    ])('sends no _meta when errorMeta returns %s', async (_, meta) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => meta,
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+    })
+
+    it('still returns the error result when errorMeta throws, and notes the failure', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => {
+                throw new Error('classifier broke')
+            },
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).toHaveBeenCalledWith(
+            JSON.stringify({
+                level: 'warn',
+                message: 'MCP error metadata failed',
+                error: 'classifier broke',
+            }),
+        )
+    })
 })
