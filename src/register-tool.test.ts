@@ -246,6 +246,8 @@ describe('createToolRegistrar errors', () => {
         ['nothing', undefined],
         ['an empty object', {}],
         ['only values JSON leaves out', { 'com.example/kind': undefined }],
+        ['an array', ['com.example/kind'] as unknown as Record<string, unknown>],
+        ['a string', 'rate_limited' as unknown as Record<string, unknown>],
     ])('sends no _meta, and notes nothing, when errorMeta returns %s', async (_, meta) => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
         const client = await connect([addNote], {
