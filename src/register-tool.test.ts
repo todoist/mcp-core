@@ -303,6 +303,18 @@ describe('createToolRegistrar errors', () => {
         })
     })
 
+    it('keeps the vendor keys when a dropped key holds a value JSON cannot carry', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => ({ progressToken: 429n, 'com.example/error-kind': 'rate_limited' }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result._meta).toEqual({ 'com.example/error-kind': 'rate_limited' })
+    })
+
     it('still returns the error result when noting a failure of errorMeta throws too', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {
             throw new Error('stderr closed')

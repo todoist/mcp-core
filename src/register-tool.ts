@@ -57,8 +57,8 @@ export type ToolRegistrarOptions<Context> = ToolOutputOptions & {
      * Adds `_meta` to the error result a thrown error becomes, so a host can tell kinds of failure
      * apart without reading the text, such as a rate limit from a broken call. Clients receive it
      * with the result, so return a bounded classification, never IDs, arguments or error text.
-     * Only vendor-prefixed keys such as `com.example/kind` are sent: MCP reserves the rest. Return
-     * undefined to send none. A throw is noted on stderr, and the error result goes out without
+     * Only vendor-prefixed keys such as `com.example/kind` are sent, and none whose prefix has a
+     * `modelcontextprotocol` or `mcp` label: MCP reserves the rest. Return undefined to send none. A throw is noted on stderr, and the error result goes out without
      * `_meta`.
      */
     errorMeta?: (error: unknown) => Record<string, unknown> | undefined
@@ -105,8 +105,10 @@ function logConfirmation(
 
 /**
  * Whether `key` is a vendor's own `_meta` key, such as `com.example/kind`. MCP reserves unprefixed
- * keys and any prefix with a `modelcontextprotocol` or `mcp` label, and the SDK validates some of
- * them, so a reserved key with the wrong value would replace the error result.
+ * keys and some prefixes, and the SDK validates some of them, so a reserved key with the wrong
+ * value would replace the error result. This refuses any prefix with a `modelcontextprotocol` or
+ * `mcp` label, wherever it sits: stricter than MCP, which reserves only some positions, so no
+ * reserved key gets through.
  */
 function isVendorKey(key: string): boolean {
     const slash = key.indexOf('/')
@@ -130,10 +132,16 @@ function readErrorMeta(
     error: unknown,
 ): Record<string, unknown> | undefined {
     try {
-        const copy: unknown = JSON.parse(JSON.stringify(errorMeta(error)) ?? 'null')
-        if (typeof copy !== 'object' || copy === null || Array.isArray(copy)) return undefined
-        const entries = Object.entries(copy).filter(([key]) => isVendorKey(key))
-        return entries.length > 0 ? Object.fromEntries(entries) : undefined
+        const meta: unknown = errorMeta(error)
+        if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined
+        // Keys are picked before any value is read, so a dropped key's value can't fail the rest.
+        const kept = Object.keys(meta).filter(isVendorKey)
+        if (kept.length === 0) return undefined
+        const record = meta as Record<string, unknown>
+        const copy = JSON.parse(
+            JSON.stringify(Object.fromEntries(kept.map((key) => [key, record[key]]))),
+        ) as Record<string, unknown>
+        return Object.keys(copy).length > 0 ? copy : undefined
     } catch (failure) {
         noteErrorMetaFailure(failure)
         return undefined
