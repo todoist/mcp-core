@@ -57,8 +57,9 @@ export type ToolRegistrarOptions<Context> = ToolOutputOptions & {
      * Adds `_meta` to the error result a thrown error becomes, so a host can tell kinds of failure
      * apart without reading the text, such as a rate limit from a broken call. Clients receive it
      * with the result, so return a bounded classification, never IDs, arguments or error text.
-     * Return undefined to send none. A throw is noted on stderr, and the error result goes out
-     * without `_meta`.
+     * Only vendor-prefixed keys such as `com.example/kind` are sent: MCP reserves the rest. Return
+     * undefined to send none. A throw is noted on stderr, and the error result goes out without
+     * `_meta`.
      */
     errorMeta?: (error: unknown) => Record<string, unknown> | undefined
     /**
@@ -103,35 +104,60 @@ function logConfirmation(
 }
 
 /**
- * A JSON copy of what `errorMeta` returned, when that is a non-empty object. Copying reads every
- * getter and refuses values the wire can't carry, such as a BigInt, here rather than in the SDK,
- * where either would replace the error result. Its failure never reaches the call.
+ * Whether `key` is a vendor's own `_meta` key, such as `com.example/kind`. MCP reserves unprefixed
+ * keys and any prefix with a `modelcontextprotocol` or `mcp` label, and the SDK validates some of
+ * them, so a reserved key with the wrong value would replace the error result.
+ */
+function isVendorKey(key: string): boolean {
+    const slash = key.indexOf('/')
+    if (slash <= 0 || slash === key.length - 1) return false
+    const labels = key.slice(0, slash).split('.')
+    return labels.every(
+        (label) =>
+            /^[a-z](?:[a-z0-9-]*[a-z0-9])?$/i.test(label) &&
+            !/^(?:modelcontextprotocol|mcp)$/i.test(label),
+    )
+}
+
+/**
+ * The vendor keys of what `errorMeta` returned, copied through JSON, or undefined when none are
+ * left. Copying reads every getter and refuses values the wire can't carry, such as a BigInt,
+ * here rather than in the SDK, where either would replace the error result. Its failure never
+ * reaches the call.
  */
 function readErrorMeta(
     errorMeta: (error: unknown) => Record<string, unknown> | undefined,
     error: unknown,
 ): Record<string, unknown> | undefined {
     try {
-        const meta: unknown = JSON.parse(JSON.stringify(errorMeta(error)) ?? 'null')
-        const usable =
-            typeof meta === 'object' &&
-            meta !== null &&
-            !Array.isArray(meta) &&
-            Object.keys(meta).length > 0
-        return usable ? (meta as Record<string, unknown>) : undefined
+        const copy: unknown = JSON.parse(JSON.stringify(errorMeta(error)) ?? 'null')
+        if (typeof copy !== 'object' || copy === null || Array.isArray(copy)) return undefined
+        const entries = Object.entries(copy).filter(([key]) => isVendorKey(key))
+        return entries.length > 0 ? Object.fromEntries(entries) : undefined
     } catch (failure) {
         noteErrorMetaFailure(failure)
         return undefined
     }
 }
 
+/** Best effort: nothing here may replace the error result, not even a failing stderr. */
 function noteErrorMetaFailure(failure: unknown): void {
-    const note = { level: 'warn', message: 'MCP error metadata failed' }
     try {
-        console.error(JSON.stringify({ ...note, error: describeError(failure) }))
+        let detail: string | undefined
+        try {
+            detail = describeError(failure)
+        } catch {
+            // Some thrown values can't be turned into text; the note goes without it.
+        }
+        console.error(
+            JSON.stringify({
+                level: 'warn',
+                message: 'MCP error metadata failed',
+                ...(detail === undefined ? {} : { error: detail }),
+            }),
+        )
     } catch {
-        // A failure that can't be described still leaves the error result as it was.
-        console.error(JSON.stringify(note))
+        // The error result goes out as it was.
     }
 }
 

@@ -122,7 +122,7 @@ For each tool this:
 - fills in both forms of an MCP Apps UI resource (`_meta.ui.resourceUri` and `_meta['ui/resourceUri']`) when the tool sets one;
 - passes `execute` a `ToolRequest` as its third argument, below;
 - shapes every result with `getToolOutput`, below, except a question for the user (`inputRequired`), which goes out as is;
-- catches anything `execute` throws, passes it to `onError`, and returns `formatError`'s text to the model as an `isError` result, with `errorMeta`'s object as its `_meta` when that returns a non-empty one (clients receive it too, so keep it to a classification, never IDs, arguments or error text);
+- catches anything `execute` throws, passes it to `onError`, and returns `formatError`'s text to the model as an `isError` result, with the vendor-prefixed keys of `errorMeta`'s object, such as `com.example/kind`, as its `_meta` (MCP reserves the rest; clients receive it too, so keep it to a classification, never IDs, arguments or error text);
 - reports how each question the tool asked was settled, and each lookup for its wording that failed, to `onConfirmation` and to the host (below).
 
 `createContext` receives the tool and the SDK's `ServerContext`, so a long-running tool can read `serverContext.mcpReq.signal` or send progress notifications.

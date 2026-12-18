@@ -282,6 +282,47 @@ describe('createToolRegistrar errors', () => {
         })
     })
 
+    it('sends only vendor-prefixed keys, since MCP reserves the rest', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => ({
+                progressToken: null,
+                'io.modelcontextprotocol/related-task': 'nope',
+                'tools.mcp.dev/kind': 'nope',
+                'com.example/error-kind': 'rate_limited',
+            }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+            _meta: { 'com.example/error-kind': 'rate_limited' },
+        })
+    })
+
+    it('still returns the error result when noting a failure of errorMeta throws too', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {
+            throw new Error('stderr closed')
+        })
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => {
+                throw new Error('classifier broke')
+            },
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+    })
+
     it('still returns the error result when errorMeta throws something that cannot be described', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
         const client = await connect([addNote], {
