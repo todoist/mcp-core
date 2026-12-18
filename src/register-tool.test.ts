@@ -339,6 +339,29 @@ describe('createToolRegistrar errors', () => {
         expect(result._meta).toEqual({ 'com.example/error-kind': 'rate_limited' })
     })
 
+    it('keeps the vendor keys when a dropped key has a getter that throws', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => ({
+                get progressToken(): string {
+                    throw new Error('unreadable')
+                },
+                'com.example/error-kind': 'rate_limited',
+            }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+            _meta: { 'com.example/error-kind': 'rate_limited' },
+        })
+        expect(consoleError).not.toHaveBeenCalled()
+    })
+
     it('still returns the error result when noting a failure of errorMeta throws too', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {
             throw new Error('stderr closed')
