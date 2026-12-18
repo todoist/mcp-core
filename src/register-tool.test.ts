@@ -260,6 +260,48 @@ describe('createToolRegistrar errors', () => {
         })
     })
 
+    it.each([
+        [
+            'has a getter that throws',
+            () => ({
+                get kind(): string {
+                    throw new Error('unreadable')
+                },
+            }),
+        ],
+        ['holds a value JSON cannot carry', () => ({ kind: 429n })],
+    ])('sends no _meta when what errorMeta returns %s', async (_, errorMeta) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], { createContext: failing, errorMeta })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+    })
+
+    it('still returns the error result when errorMeta throws something that cannot be described', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            errorMeta: () => {
+                throw Object.create(null)
+            },
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).toHaveBeenCalledWith(
+            JSON.stringify({ level: 'warn', message: 'MCP error metadata failed' }),
+        )
+    })
+
     it('still returns the error result when errorMeta throws, and notes the failure', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
         const client = await connect([addNote], {

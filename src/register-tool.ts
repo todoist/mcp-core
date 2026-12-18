@@ -102,28 +102,36 @@ function logConfirmation(
     console.error(JSON.stringify(line))
 }
 
-/** What `errorMeta` returned, when it is a non-empty object. Its failure never reaches the call. */
+/**
+ * A JSON copy of what `errorMeta` returned, when that is a non-empty object. Copying reads every
+ * getter and refuses values the wire can't carry, such as a BigInt, here rather than in the SDK,
+ * where either would replace the error result. Its failure never reaches the call.
+ */
 function readErrorMeta(
     errorMeta: (error: unknown) => Record<string, unknown> | undefined,
     error: unknown,
 ): Record<string, unknown> | undefined {
     try {
-        const meta = errorMeta(error)
+        const meta: unknown = JSON.parse(JSON.stringify(errorMeta(error)) ?? 'null')
         const usable =
             typeof meta === 'object' &&
             meta !== null &&
             !Array.isArray(meta) &&
             Object.keys(meta).length > 0
-        return usable ? meta : undefined
+        return usable ? (meta as Record<string, unknown>) : undefined
     } catch (failure) {
-        console.error(
-            JSON.stringify({
-                level: 'warn',
-                message: 'MCP error metadata failed',
-                error: describeError(failure),
-            }),
-        )
+        noteErrorMetaFailure(failure)
         return undefined
+    }
+}
+
+function noteErrorMetaFailure(failure: unknown): void {
+    const note = { level: 'warn', message: 'MCP error metadata failed' }
+    try {
+        console.error(JSON.stringify({ ...note, error: describeError(failure) }))
+    } catch {
+        // A failure that can't be described still leaves the error result as it was.
+        console.error(JSON.stringify(note))
     }
 }
 
