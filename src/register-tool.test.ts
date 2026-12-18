@@ -264,15 +264,19 @@ describe('createToolRegistrar errors', () => {
         [
             'has a getter that throws',
             () => ({
-                get kind(): string {
+                get 'com.example/kind'(): string {
                     throw new Error('unreadable')
                 },
             }),
         ],
-        ['holds a value JSON cannot carry', () => ({ kind: 429n })],
-    ])('sends no _meta when what errorMeta returns %s', async (_, errorMeta) => {
-        vi.spyOn(console, 'error').mockImplementation(() => {})
-        const client = await connect([addNote], { createContext: failing, errorMeta })
+        ['holds a value JSON cannot carry', () => ({ 'com.example/kind': 429n })],
+    ])('sends no _meta when what errorMeta returns %s, and notes it', async (_, errorMeta) => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta,
+        })
 
         const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
 
@@ -280,6 +284,26 @@ describe('createToolRegistrar errors', () => {
             content: [{ type: 'text', text: 'Failed: quota reached' }],
             isError: true,
         })
+        expect(consoleError).toHaveBeenCalledWith(
+            expect.stringContaining('"message":"MCP error metadata failed"'),
+        )
+    })
+
+    it('sends no _meta, and notes nothing, when every key errorMeta returns is reserved', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const client = await connect([addNote], {
+            createContext: failing,
+            onError: () => {},
+            errorMeta: () => ({ progressToken: null, 'io.modelcontextprotocol/related-task': 'x' }),
+        })
+
+        const result = await client.callTool({ name: 'add-note', arguments: { text: 'Bread' } })
+
+        expect(result).toEqual({
+            content: [{ type: 'text', text: 'Failed: quota reached' }],
+            isError: true,
+        })
+        expect(consoleError).not.toHaveBeenCalled()
     })
 
     it('sends only vendor-prefixed keys, since MCP reserves the rest', async () => {
